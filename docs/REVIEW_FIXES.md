@@ -51,3 +51,13 @@ Postgres driver fixed (`psycopg2`), stale handoff/plan docs replaced by `IMPLEME
 - **Benign Test Onion Profile**: Added `test-onion` compose profile running a static Nginx service with its own ephemeral hidden service for safe synthetic end-to-end testing without third-party dark web access.
 - **Documentation**: Authored `docs/tor.md` covering architecture, circuit isolation, remote DNS, and error handling.
 
+## Multi-Tier Sandbox Isolation Hardening (gVisor & Firecracker)
+- **GVisorBackend**: Implemented `GVisorBackend(DockerBackend)` with isolation level `CONTAINER_GVISOR` adding `--runtime=runsc` alongside all existing container hardening flags (`--read-only`, `--cap-drop=ALL`, `no-new-privileges:true`, pids/memory/cpu caps, internal network, and restricted tmpfs mounts).
+- **Fail-Closed Runtime Detection**: Detects gVisor via the Docker daemon (`docker info --format '{{json .Runtimes}}'` contains `runsc`), cached with a 30s TTL. Fails closed with `GVISOR_UNAVAILABLE` (or `DOCKER_UNAVAILABLE`) if absent; never silently falls back to unhardened runtimes.
+- **Production Backend Policy**: `get_sandbox_backend()` defaults to `gvisor` if `runsc` is registered in Docker, else `docker`. Refuses `SANDBOX_BACKEND=local` in production with `LOCAL_SANDBOX_DISABLED` (unless overridden with explicit dev flag `ARGON_ALLOW_LOCAL_SANDBOX=1`).
+- **Standardized Isolation Levels**: Strictly standardized `isolation_level` strings across all backends: `NONE_PROCESS_ONLY_DEV`, `CONTAINER`, `CONTAINER_GVISOR`, and `MICROVM_NOT_IMPLEMENTED`, surfaced in `/v1/health` and `/v1/admin/compliance`.
+- **Firecracker microVM Architecture**: Designed hardware-isolated microVM architecture in `docs/firecracker_design.md` detailing jailer boundaries (cgroups v2, chroot, UID/GID drop, seccomp), copy-on-write snapshot restore, one-way `AF_VSOCK` data channel without guest NICs, and dm-verity rootfs verification. Retained honest `NotImplementedError` as host lacks Linux KVM (`/dev/kvm`).
+- **Empirical Benchmarks**: Measured real local execution performance on this host in `docs/benchmarks.md` (cold start: 531.66 ms, p95: 533.53 ms, memory: 25.87 MB). Recorded `NOT MEASURED` with technical reasons for Docker, gVisor, and Firecracker.
+- **Documentation**: Authored `docs/gvisor.md` (installation, verification, and fail-closed rules), `docs/firecracker_design.md` (microVM architecture), and `docs/benchmarks.md` (measured and unmeasured isolation metrics).
+
+

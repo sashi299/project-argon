@@ -1,13 +1,30 @@
 import asyncio
 import os
 import shutil
+import subprocess
+import time
 import pytest
 import config
-from sandbox_backends import (LocalPlaywrightBackend, DockerBackend, FirecrackerBackend, get_sandbox_backend, _sandbox_env)
+from sandbox_backends import (
+    LocalPlaywrightBackend,
+    DockerBackend,
+    GVisorBackend,
+    FirecrackerBackend,
+    get_sandbox_backend,
+    _sandbox_env,
+    is_gvisor_runtime_registered,
+)
 
 
 def run(c):
     return asyncio.run(c)
+
+
+def test_isolation_level_constants():
+    assert LocalPlaywrightBackend.isolation_level == "NONE_PROCESS_ONLY_DEV"
+    assert DockerBackend.isolation_level == "CONTAINER"
+    assert GVisorBackend.isolation_level == "CONTAINER_GVISOR"
+    assert FirecrackerBackend.isolation_level == "MICROVM_NOT_IMPLEMENTED"
 
 
 def test_local_backend_runs_fixture():
@@ -27,6 +44,136 @@ def test_docker_backend_fails_closed_without_docker(monkeypatch):
     assert r["status"] == "FAILED" and "DOCKER_UNAVAILABLE" in r["error"]     # never FALLBACK_LOCAL
 
 
+def test_gvisor_backend_fails_closed_without_docker(monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    r = run(GVisorBackend().execute("https://check.torproject.org/", "tsk-g1"))
+    assert r["status"] == "FAILED" and "DOCKER_UNAVAILABLE" in r["error"]
+
+
+def test_gvisor_backend_fails_closed_without_runsc(monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda x: "/usr/bin/docker" if x == "docker" else None)
+    monkeypatch.setattr("sandbox_backends.is_gvisor_runtime_registered", lambda *a, **kw: False)
+    r = run(GVisorBackend().execute("https://check.torproject.org/", "tsk-g2"))
+    assert r["status"] == "FAILED" and "GVISOR_UNAVAILABLE" in r["error"]
+
+
+def test_gvisor_command_contains_runtime_runsc_and_hardening_flags(monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda x: "/usr/bin/docker" if x == "docker" else None)
+    monkeypatch.setattr("sandbox_backends.is_gvisor_runtime_registered", lambda *a, **kw: True)
+
+    captured_cmd = []
+
+    class FakeProc:
+        returncode = 0
+        async def communicate(self):
+            payload = {"status": "SANITIZED_OK", "task_id": "tsk-g3", "sanitized_html": "<p>ok</p>", "entities": {}}
+            import json
+            return (json.dumps(payload).encode(), b"")
+
+    async def fake_create_subprocess_exec(*cmd, **kwargs):
+        captured_cmd.extend(cmd)
+        return FakeProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_create_subprocess_exec)
+
+    r = run(GVisorBackend().execute("https://check.torproject.org/", "tsk-g3"))
+    assert r["status"] == "SANITIZED_OK"
+
+    assert "--runtime=runsc" in captured_cmd
+    assert "--read-only" in captured_cmd
+    assert "--cap-drop=ALL" in captured_cmd
+    assert "--security-opt=no-new-privileges:true" in captured_cmd
+    assert "--network" in captured_cmd and "argon-internal" in captured_cmd
+    assert "--pids-limit" in captured_cmd and "256" in captured_cmd
+    assert "--memory" in captured_cmd and "1g" in captured_cmd
+    assert "--cpus" in captured_cmd and "1.0" in captured_cmd
+    assert any("/tmp:size=128m,mode=1777" in arg for arg in captured_cmd)
+    assert any("/home/argonuser:size=64m,uid=1001,gid=1001,mode=0700" in arg for arg in captured_cmd)
+
+
+def test_production_backend_selection(monkeypatch):
+    monkeypatch.setattr(config, "IS_DEV", False)
+    monkeypatch.delenv("SANDBOX_BACKEND", raising=False)
+    monkeypatch.delenv("ARGON_ALLOW_LOCAL_SANDBOX", raising=False)
+
+    # When runsc is registered in Docker daemon:
+    monkeypatch.setattr("sandbox_backends.is_gvisor_runtime_registered", lambda *a, **kw: True)
+    backend_gvisor = get_sandbox_backend()
+    assert isinstance(backend_gvisor, GVisorBackend)
+    assert backend_gvisor.isolation_level == "CONTAINER_GVISOR"
+
+    # When runsc is NOT registered:
+    monkeypatch.setattr("sandbox_backends.is_gvisor_runtime_registered", lambda *a, **kw: False)
+    backend_docker = get_sandbox_backend()
+    assert isinstance(backend_docker, DockerBackend)
+    assert backend_docker.isolation_level == "CONTAINER"
+
+    # In production, default is NEVER local
+    assert not isinstance(backend_gvisor, LocalPlaywrightBackend)
+    assert not isinstance(backend_docker, LocalPlaywrightBackend)
+
+
+def test_production_refuses_local_backend(monkeypatch):
+    monkeypatch.setattr(config, "IS_DEV", False)
+    monkeypatch.delenv("ARGON_ALLOW_LOCAL_SANDBOX", raising=False)
+    monkeypatch.setenv("SANDBOX_BACKEND", "local")
+
+    with pytest.raises(ValueError, match="LOCAL_SANDBOX_DISABLED"):
+        get_sandbox_backend()
+
+    # If ARGON_ALLOW_LOCAL_SANDBOX=1 is set (explicit lab override)
+    monkeypatch.setenv("ARGON_ALLOW_LOCAL_SANDBOX", "1")
+    assert isinstance(get_sandbox_backend(), LocalPlaywrightBackend)
+
+
+def test_is_gvisor_runtime_registered_detection(monkeypatch):
+    # Mock docker binary present
+    monkeypatch.setattr(shutil, "which", lambda x: "/usr/bin/docker" if x == "docker" else None)
+
+    # Case 1: docker info returns runsc
+    def mock_subprocess_run_with_runsc(*args, **kwargs):
+        class Res:
+            returncode = 0
+            stdout = '{"runc": {"path": "runc"}, "runsc": {"path": "/usr/local/bin/runsc"}}'
+            stderr = ""
+        return Res()
+
+    monkeypatch.setattr(subprocess, "run", mock_subprocess_run_with_runsc)
+    assert is_gvisor_runtime_registered(force_refresh=True) is True
+
+    # Case 2: caching works within TTL
+    called = [False]
+    def fail_if_called(*args, **kwargs):
+        called[0] = True
+        raise RuntimeError("Should not be called if cached")
+
+    monkeypatch.setattr(subprocess, "run", fail_if_called)
+    assert is_gvisor_runtime_registered(force_refresh=False) is True
+    assert called[0] is False
+
+    # Case 3: docker info does not contain runsc
+    def mock_subprocess_run_without_runsc(*args, **kwargs):
+        class Res:
+            returncode = 0
+            stdout = '{"runc": {"path": "runc"}}'
+            stderr = ""
+        return Res()
+
+    monkeypatch.setattr(subprocess, "run", mock_subprocess_run_without_runsc)
+    assert is_gvisor_runtime_registered(force_refresh=True) is False
+
+    # Case 4: docker info command errors
+    def mock_subprocess_run_error(*args, **kwargs):
+        raise subprocess.SubprocessError("daemon offline")
+
+    monkeypatch.setattr(subprocess, "run", mock_subprocess_run_error)
+    assert is_gvisor_runtime_registered(force_refresh=True) is False
+
+    # Case 5: docker binary absent
+    monkeypatch.setattr(shutil, "which", lambda _: None)
+    assert is_gvisor_runtime_registered(docker_bin=None, force_refresh=True) is False
+
+
 def test_worker_env_never_contains_backend_secrets():
     env = _sandbox_env()
     for secret in ("ARGON_JWT_SECRET", "ARGON_DATA_KEY", "ARGON_AUDIT_KEY", "DATABASE_URL", "TOR_CONTROL_PASSWORD"):
@@ -39,7 +186,12 @@ def test_firecracker_not_implemented():
 
 
 def test_factory(monkeypatch):
-    for name, cls in (("local", LocalPlaywrightBackend), ("docker", DockerBackend), ("firecracker", FirecrackerBackend)):
+    for name, cls in (
+        ("local", LocalPlaywrightBackend),
+        ("docker", DockerBackend),
+        ("gvisor", GVisorBackend),
+        ("firecracker", FirecrackerBackend),
+    ):
         monkeypatch.setenv("SANDBOX_BACKEND", name)
         assert isinstance(get_sandbox_backend(), cls)
     monkeypatch.delenv("SANDBOX_BACKEND")

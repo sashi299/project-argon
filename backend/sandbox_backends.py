@@ -12,9 +12,11 @@ import sys
 import json
 import asyncio
 import shutil
+import subprocess
+import time
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 
 import config
 
@@ -26,8 +28,40 @@ TIMEOUT_SEC = 55.0
 _LOCAL_PROCS: Dict[str, asyncio.subprocess.Process] = {}
 _DOCKER_CONTAINERS: Dict[str, str] = {}
 
+_GVISOR_CACHE: Dict[str, Any] = {"checked_at": 0.0, "available": False}
+_GVISOR_CACHE_TTL = 30.0  # seconds
+
 _SAFE_ENV_KEYS = ("PATH", "SYSTEMROOT", "HOME", "TMP", "TEMP", "TOR_SOCKS_PROXY", "ARGON_ALLOW_FIXTURES",
                   "ARGON_LAB_SIMULATION", "ARGON_HASHLIST_PATH", "PLAYWRIGHT_BROWSERS_PATH", "LANG")
+
+
+def is_gvisor_runtime_registered(docker_bin: Optional[str] = None, force_refresh: bool = False) -> bool:
+    """Detect gVisor via the Docker daemon (`docker info --format '{{json .Runtimes}}'` contains runsc).
+    Caches the result briefly (30s TTL). Fails closed if Docker is unavailable or runsc is not registered.
+    """
+    now = time.time()
+    if not force_refresh and (now - _GVISOR_CACHE["checked_at"] < _GVISOR_CACHE_TTL):
+        return _GVISOR_CACHE["available"]
+
+    docker_bin = docker_bin or shutil.which("docker")
+    if not docker_bin:
+        _GVISOR_CACHE.update({"checked_at": now, "available": False})
+        return False
+
+    try:
+        proc = subprocess.run(
+            [docker_bin, "info", "--format", "{{json .Runtimes}}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5.0,
+        )
+        is_registered = proc.returncode == 0 and "runsc" in (proc.stdout or "").lower()
+    except Exception:
+        is_registered = False
+
+    _GVISOR_CACHE.update({"checked_at": now, "available": is_registered})
+    return is_registered
 
 
 def _sandbox_env() -> Dict[str, str]:
@@ -105,20 +139,18 @@ class DockerBackend(SandboxBackend):
     internal network whose single reachable peer is the tor-proxy container. Fails closed if Docker is unavailable."""
     isolation_level = "CONTAINER"
 
-    async def execute(self, target_url: str, task_id: str) -> Dict[str, Any]:
-        docker_bin = shutil.which("docker")
-        if not docker_bin:
-            return {"task_id": task_id, "status": "FAILED", "error": "DOCKER_UNAVAILABLE: docker binary not found (no fallback by design)"}
-        name = _safe_name(task_id)
-        network = os.getenv("ARGON_SANDBOX_NETWORK", "argon-internal")
-        image = os.getenv("ARGON_SANDBOX_IMAGE", "argon-sandbox:3.1")
-        cmd = [
-            docker_bin, "run", "--rm", "--name", name,
+    def _build_cmd(self, docker_bin: str, name: str, network: str, image: str, target_url: str, task_id: str,
+                   extra_flags: Optional[list[str]] = None) -> list[str]:
+        cmd = [docker_bin, "run", "--rm", "--name", name]
+        if extra_flags:
+            cmd.extend(extra_flags)
+        cmd.extend([
             "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
             "--network", network, "--pids-limit", "256", "--memory", "1g", "--cpus", "1.0",
-            "--tmpfs", "/tmp:size=128m", "--tmpfs", "/home/argonuser:size=64m,uid=1001,gid=1001",
+            "--tmpfs", "/tmp:size=128m,mode=1777",
+            "--tmpfs", "/home/argonuser:size=64m,uid=1001,gid=1001,mode=0700",
             "-e", f"TOR_SOCKS_PROXY={os.getenv('TOR_SOCKS_PROXY', 'socks5://tor-proxy:9050')}",
-        ]
+        ])
         for passthrough in ("ARGON_ALLOW_FIXTURES", "ARGON_LAB_SIMULATION"):
             if os.getenv(passthrough):
                 cmd += ["-e", f"{passthrough}={os.environ[passthrough]}"]
@@ -126,6 +158,16 @@ class DockerBackend(SandboxBackend):
         if hashlist and os.path.isfile(hashlist):
             cmd += ["-v", f"{os.path.abspath(hashlist)}:/etc/argon/hashlist.txt:ro", "-e", "ARGON_HASHLIST_PATH=/etc/argon/hashlist.txt"]
         cmd += [image, target_url, task_id]
+        return cmd
+
+    async def execute(self, target_url: str, task_id: str) -> Dict[str, Any]:
+        docker_bin = shutil.which("docker")
+        if not docker_bin:
+            return {"task_id": task_id, "status": "FAILED", "error": "DOCKER_UNAVAILABLE: docker binary not found (no fallback by design)"}
+        name = _safe_name(task_id)
+        network = os.getenv("ARGON_SANDBOX_NETWORK", "argon-internal")
+        image = os.getenv("ARGON_SANDBOX_IMAGE", "argon-sandbox:3.1")
+        cmd = self._build_cmd(docker_bin, name, network, image, target_url, task_id)
         _DOCKER_CONTAINERS[task_id] = name
         try:
             proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
@@ -148,19 +190,60 @@ class DockerBackend(SandboxBackend):
         return (await proc.wait()) == 0
 
 
+class GVisorBackend(DockerBackend):
+    """Container sandbox hardened with gVisor (runsc) user-space kernel.
+    Fails closed with GVISOR_UNAVAILABLE if runsc is not registered in the Docker daemon."""
+    isolation_level = "CONTAINER_GVISOR"
+
+    async def execute(self, target_url: str, task_id: str) -> Dict[str, Any]:
+        docker_bin = shutil.which("docker")
+        if not docker_bin:
+            return {"task_id": task_id, "status": "FAILED", "error": "DOCKER_UNAVAILABLE: docker binary not found (no fallback by design)"}
+        if not is_gvisor_runtime_registered(docker_bin):
+            return {"task_id": task_id, "status": "FAILED", "error": "GVISOR_UNAVAILABLE: runsc runtime not registered in Docker daemon (no fallback by design)"}
+        name = _safe_name(task_id)
+        network = os.getenv("ARGON_SANDBOX_NETWORK", "argon-internal")
+        image = os.getenv("ARGON_SANDBOX_IMAGE", "argon-sandbox:3.1")
+        cmd = self._build_cmd(docker_bin, name, network, image, target_url, task_id, extra_flags=["--runtime=runsc"])
+        _DOCKER_CONTAINERS[task_id] = name
+        try:
+            proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=TIMEOUT_SEC)
+            return _parse_worker_output(stdout, stderr, task_id)
+        except asyncio.TimeoutError:
+            await self.terminate(task_id)
+            return {"task_id": task_id, "status": "FAILED", "error": f"Execution timed out ({int(TIMEOUT_SEC)}s limit)"}
+        except Exception as exc:
+            return {"task_id": task_id, "status": "FAILED", "error": f"GVISOR_RUN_ERROR: {type(exc).__name__}: {exc}"}
+        finally:
+            _DOCKER_CONTAINERS.pop(task_id, None)
+
+
 class FirecrackerBackend(SandboxBackend):
     isolation_level = "MICROVM_NOT_IMPLEMENTED"
 
     async def execute(self, target_url: str, task_id: str) -> Dict[str, Any]:
-        raise NotImplementedError("Firecracker backend requires a Linux KVM host (/dev/kvm) and is not implemented in v3.1. Use SANDBOX_BACKEND=docker.")
+        raise NotImplementedError("Firecracker backend requires a Linux KVM host (/dev/kvm) and is not implemented on this platform. See docs/firecracker_design.md.")
 
 
 def get_sandbox_backend() -> SandboxBackend:
-    """SANDBOX_BACKEND = local | docker | firecracker. Default: local in dev/test, docker in production."""
-    default = "local" if config.IS_DEV else "docker"
+    """SANDBOX_BACKEND = local | docker | gvisor | firecracker.
+    Production rules:
+      - Default is gvisor if runsc is registered in Docker daemon, else docker. Never local.
+      - SANDBOX_BACKEND=local is refused in production unless ARGON_ALLOW_LOCAL_SANDBOX=1.
+    Dev/test rules:
+      - Default is local.
+    """
+    default = "local" if config.IS_DEV else ("gvisor" if is_gvisor_runtime_registered() else "docker")
     backend_type = os.getenv("SANDBOX_BACKEND", default).lower().strip()
+    if backend_type == "gvisor":
+        return GVisorBackend()
     if backend_type == "docker":
         return DockerBackend()
     if backend_type == "firecracker":
         return FirecrackerBackend()
+    if backend_type == "local":
+        if not config.IS_DEV and not os.getenv("ARGON_ALLOW_LOCAL_SANDBOX"):
+            raise ValueError("LOCAL_SANDBOX_DISABLED: SANDBOX_BACKEND=local is prohibited in production")
+        return LocalPlaywrightBackend()
     return LocalPlaywrightBackend()

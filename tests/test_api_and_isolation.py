@@ -179,3 +179,18 @@ def test_security_headers_and_cors(client):
     assert r.headers["content-security-policy"].startswith("default-src 'none'")
     ok = client.get("/", headers={"Origin": "http://localhost:3000"})
     assert ok.headers["access-control-allow-origin"] == "http://localhost:3000" and "access-control-allow-credentials" not in ok.headers
+
+
+def test_health_and_compliance_isolation_level_reporting(client, admin_headers, monkeypatch):
+    for backend_name, expected_level in (
+        ("local", "NONE_PROCESS_ONLY_DEV"),
+        ("docker", "CONTAINER"),
+        ("gvisor", "CONTAINER_GVISOR"),
+        ("firecracker", "MICROVM_NOT_IMPLEMENTED"),
+    ):
+        monkeypatch.setenv("SANDBOX_BACKEND", backend_name)
+        h = client.get("/v1/health").json()
+        assert h["checks"]["isolation_level"] == expected_level
+        c = client.get("/v1/admin/compliance", headers=admin_headers).json()
+        assert c["sandbox"]["isolation_level"] == expected_level
+

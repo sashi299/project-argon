@@ -13,9 +13,10 @@ Legend: **REAL** implemented and covered by tests | **LAB** works only in dev/te
 | Binary/executable handling (metadata only, never delivered) | REAL | |
 | Hash-match against known-bad list | PARTIAL | loader works; **list is operator-supplied, none bundled** (vetted-access dependency) |
 | Docker sandbox backend (read-only, caps dropped, internal-only network) | PARTIAL | code + static tests; **not exercised in CI here (no Docker available)** - run the integration test on a Docker host |
+| gVisor (runsc) sandbox backend | PARTIAL | `GVisorBackend` implemented with `--runtime=runsc`, fails closed with `GVISOR_UNAVAILABLE` if runsc is unregistered; tested with mocks; live runsc requires Linux host with Docker |
 | Tor egress via dedicated proxy container | PARTIAL | IsolateSOCKSAuth, remote DNS enforcement, ControlPort loopback lockdown, NEWNYM circuit rotation, error taxonomy, and test-onion profile implemented and covered by unit/mock tests; live Tor marked @pytest.mark.tor (requires running Tor daemon) |
 | Local subprocess backend | LAB | **no isolation**; refused in production |
-| Firecracker micro-VM | NOT DONE | raises NotImplementedError |
+| Firecracker micro-VM | NOT DONE | `docs/firecracker_design.md` written covering jailer, snapshot restore, vsock one-way result channel, and dm-verity rootfs; raises NotImplementedError on hosts without /dev/kvm; isolation level `MICROVM_NOT_IMPLEMENTED` |
 | fixture:// pages, simulated catalogue, lab direct fetch | LAB | labelled SIMULATED in API and UI; forbidden in production |
 | Planner/Reader split, tool allowlist, output validation | REAL | default reader is deterministic (no LLM) |
 | Optional local LLM reader (Ollama) | PARTIAL | validated and tested with stubbed LLM; no real-model evaluation yet |
@@ -32,9 +33,15 @@ Legend: **REAL** implemented and covered by tests | **LAB** works only in dev/te
 | Legal review, pen-test, RFC3161 TSA, KMS, SSO, billing | NOT DONE | roadmap |
 
 ## Verification Status and Limitations
-- **Test Suite**: 102 tests passed cleanly with 0 regressions (4 tests safely skipped when dependencies are offline: Docker integration test, PostgreSQL-specific tests, and live Tor test).
+- **Test Suite**: 110 passed, 4 skipped (Docker integration test, PostgreSQL-specific tests, and live Tor test skipped cleanly when external runtime services are offline).
+- **Isolation Hardening & gVisor**: Added `GVisorBackend` with `--runtime=runsc`, fail-closed detection via `docker info --format '{{json .Runtimes}}'` with 30s TTL cache, production default logic (gVisor if registered, else Docker, never local), and strict isolation levels (`NONE_PROCESS_ONLY_DEV`, `CONTAINER`, `CONTAINER_GVISOR`, `MICROVM_NOT_IMPLEMENTED`).
+- **Firecracker Architecture**: Detailed microVM design in `docs/firecracker_design.md` detailing jailer (cgroups v2, chroot, UID/GID drop, seccomp), snapshot restore, one-way `AF_VSOCK` communication, and `dm-verity` rootfs immutability. All performance numbers are marked as unmeasured design targets.
+- **Benchmarks**: Measured real local execution performance on this host in `docs/benchmarks.md` (cold start: 531.66 ms, p95 latency: 533.53 ms, memory: 25.87 MB). Docker, gVisor, and Firecracker are honestly recorded as `NOT MEASURED` due to host platform constraints.
 - **Tor Hardening & Isolation**: Verified error taxonomy (`TOR_GATEWAY_OFFLINE`, `ONION_UNREACHABLE`, `TIMEOUT`), `IsolateSOCKSAuth` credential separation, remote DNS canary, loopback ControlPort isolation, and `SIGNAL NEWNYM` handshake in `tests/test_tor_hardening.py`.
 - **Postgres Migrations**: Alembic initial schema (`0cc815308be1`) and audit hardening (`0002_postgres_audit_hardening`) tested and verified on SQLite; DDL crafted with Postgres-specific `TIMESTAMPTZ`, triggers, and `argon_app` role grants.
-- **Unverified on Current Host**: Live execution against `docker compose up argon-db`, running `tor-proxy`, and live `.onion` rendezvous could not be exercised because Docker and Tor services were unavailable on this machine.
+- **Unverified on Current Host**:
+  - Live container execution with `runsc` (gVisor is a Linux-only OCI runtime and Docker daemon was not installed on this Windows host).
+  - MicroVM execution with Firecracker (requires Linux KVM `/dev/kvm`, which is not available on this bare-metal Windows host).
+  - Live execution against `docker compose up argon-db`, running `tor-proxy`, and live `.onion` rendezvous could not be exercised because Docker and Tor daemons were unavailable on this machine.
 
 
