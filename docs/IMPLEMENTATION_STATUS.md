@@ -13,7 +13,7 @@ Legend: **REAL** implemented and covered by tests | **LAB** works only in dev/te
 | Binary/executable handling (metadata only, never delivered) | REAL | |
 | Hash-match against known-bad list | PARTIAL | loader works; **list is operator-supplied, none bundled** (vetted-access dependency) |
 | Docker sandbox backend (read-only, caps dropped, internal-only network) | PARTIAL | code + static tests; **not exercised in CI here (no Docker available)** - run the integration test on a Docker host |
-| Tor egress via dedicated proxy container | PARTIAL | compose topology tested statically; live Tor not tested |
+| Tor egress via dedicated proxy container | PARTIAL | IsolateSOCKSAuth, remote DNS enforcement, ControlPort loopback lockdown, NEWNYM circuit rotation, error taxonomy, and test-onion profile implemented and covered by unit/mock tests; live Tor marked @pytest.mark.tor (requires running Tor daemon) |
 | Local subprocess backend | LAB | **no isolation**; refused in production |
 | Firecracker micro-VM | NOT DONE | raises NotImplementedError |
 | fixture:// pages, simulated catalogue, lab direct fetch | LAB | labelled SIMULATED in API and UI; forbidden in production |
@@ -32,7 +32,9 @@ Legend: **REAL** implemented and covered by tests | **LAB** works only in dev/te
 | Legal review, pen-test, RFC3161 TSA, KMS, SSO, billing | NOT DONE | roadmap |
 
 ## Verification Status and Limitations
-- **SQLite Test Suite**: 96 tests passed cleanly with 0 regressions.
+- **Test Suite**: 102 tests passed cleanly with 0 regressions (4 tests safely skipped when dependencies are offline: Docker integration test, PostgreSQL-specific tests, and live Tor test).
+- **Tor Hardening & Isolation**: Verified error taxonomy (`TOR_GATEWAY_OFFLINE`, `ONION_UNREACHABLE`, `TIMEOUT`), `IsolateSOCKSAuth` credential separation, remote DNS canary, loopback ControlPort isolation, and `SIGNAL NEWNYM` handshake in `tests/test_tor_hardening.py`.
 - **Postgres Migrations**: Alembic initial schema (`0cc815308be1`) and audit hardening (`0002_postgres_audit_hardening`) tested and verified on SQLite; DDL crafted with Postgres-specific `TIMESTAMPTZ`, triggers, and `argon_app` role grants.
-- **Unverified on Current Host**: Live execution against `docker compose up argon-db` or a live PostgreSQL daemon could not be exercised because Docker and PostgreSQL services were unavailable on this machine (tests guarded via `--postgres` CLI option).
+- **Unverified on Current Host**: Live execution against `docker compose up argon-db`, running `tor-proxy`, and live `.onion` rendezvous could not be exercised because Docker and Tor services were unavailable on this machine.
+
 

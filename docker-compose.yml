@@ -45,5 +45,24 @@ services:
       - argon-db-data:/var/lib/postgresql/data
     profiles: ["postgres"]
 
+  test-onion-service:
+    image: alpine:3.20
+    container_name: argon-test-onion
+    profiles: ["test-onion"]
+    networks: [argon-egress]
+    volumes:
+      - test-onion-data:/var/lib/tor/hidden_service
+    command: >
+      sh -c "apk add --no-cache tor nginx &&
+             mkdir -p /var/lib/tor/hidden_service /var/www/html &&
+             echo '<html><body><h1>ARGON Benign Test Onion</h1><p>Synthetic test target. No real hostile content.</p></body></html>' > /var/www/html/index.html &&
+             echo 'server { listen 80; root /var/www/html; index index.html; }' > /etc/nginx/http.d/default.conf &&
+             nginx &&
+             echo 'DataDirectory /var/lib/tor' > /etc/tor/torrc &&
+             echo 'HiddenServiceDir /var/lib/tor/hidden_service/' >> /etc/tor/torrc &&
+             echo 'HiddenServicePort 80 127.0.0.1:80' >> /etc/tor/torrc &&
+             exec tor -f /etc/tor/torrc"
+
 volumes:
   argon-db-data:
+  test-onion-data:

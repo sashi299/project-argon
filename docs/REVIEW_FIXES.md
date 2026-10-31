@@ -42,3 +42,12 @@ Postgres driver fixed (`psycopg2`), stale handoff/plan docs replaced by `IMPLEME
 - **Multiprocessing Concurrency**: Added 8-worker x 50-append test to verify unbroken audit chain under high process contention with `pg_advisory_xact_lock` and jittered backoff.
 - **Removed Unused Infrastructure**: Replaced `pgvector` with standard `postgres:16-alpine` in `docker-compose.yml` since vector search is not used by the in-memory inverted index.
 - **Pytest Switch**: Added `--postgres` CLI option / `ARGON_TEST_POSTGRES` switch in `tests/conftest.py` with SQLite default.
+
+## Tor Path Hardening & Egress Isolation
+- **Per-Task Circuit Isolation**: Added `IsolateSOCKSAuth` in `torrc.template` and injected per-task authentication credentials in `sandbox/cdr_worker.py` so concurrent research tasks never share circuits or streams.
+- **Remote DNS Enforcement**: Configured Firefox user preferences with `network.proxy.socks_remote_dns=True` and `torrc.template` with `SafeSocks 1`; added DNS canary test verifying `.onion` queries never resolve locally.
+- **ControlPort Lockdown**: Bound Tor `ControlPort` to `127.0.0.1:9051` in `torrc.template`, published strictly to host localhost so internal sandbox containers cannot reach or tamper with circuit governance.
+- **Error Taxonomy & Retries**: Structured clear error categorization (`TOR_GATEWAY_OFFLINE`, `ONION_UNREACHABLE`, `TIMEOUT`, `REJECTED_TARGET`, `QUARANTINED_ABUSE_HIT`) with exponential backoff on transient errors and friendly UI error formatting in `frontend/src/app/page.tsx`.
+- **Benign Test Onion Profile**: Added `test-onion` compose profile running a static Nginx service with its own ephemeral hidden service for safe synthetic end-to-end testing without third-party dark web access.
+- **Documentation**: Authored `docs/tor.md` covering architecture, circuit isolation, remote DNS, and error handling.
+

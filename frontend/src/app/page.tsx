@@ -279,7 +279,17 @@ export default function ArgonUnifiedWorkstation() {
 
       if (!res.ok) {
         const err = await res.json();
-        throw new Error(err.detail?.error || err.detail || "Failed to render isolated target.");
+        const errCode = err.detail?.error || (typeof err.detail === "string" ? err.detail : "FAILED");
+        const errMsg = err.detail?.message || "";
+        let friendly = `Isolated Browser Error [${errCode}]: ${errMsg || err.detail || "Failed to render isolated target."}`;
+        if (errCode === "TOR_GATEWAY_OFFLINE") {
+          friendly = "Tor Gateway Offline: The Tor proxy container is not reachable. Ensure tor-proxy service is running.";
+        } else if (errCode === "ONION_UNREACHABLE") {
+          friendly = "Hidden Service Unreachable: The target .onion descriptor could not be resolved or the hidden service is down.";
+        } else if (errCode === "TIMEOUT") {
+          friendly = "Connection Timeout: Target hidden service did not respond within the sandbox timeout limit.";
+        }
+        throw new Error(friendly);
       }
 
       const data = await res.json();

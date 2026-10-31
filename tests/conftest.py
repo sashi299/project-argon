@@ -48,6 +48,7 @@ def pytest_addoption(parser):
 
 
 def pytest_configure(config):
+    config.addinivalue_line("markers", "tor: mark test as requiring a running Tor daemon/proxy")
     pg_url = config.getoption("--postgres")
     if pg_url:
         os.environ["DATABASE_URL"] = pg_url
@@ -55,6 +56,17 @@ def pytest_configure(config):
 
 def is_postgres() -> bool:
     return os.environ.get("DATABASE_URL", "").startswith("postgresql")
+
+
+def is_tor_online() -> bool:
+    import socket
+    proxy = os.getenv("TOR_SOCKS_PROXY", "127.0.0.1:9050").replace("socks5://", "").replace("socks5h://", "").replace("http://", "")
+    try:
+        host, port = proxy.rsplit(":", 1)
+        with socket.create_connection((host, int(port)), timeout=1.0):
+            return True
+    except Exception:
+        return False
 
 
 @pytest.fixture(scope="session")

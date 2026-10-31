@@ -126,39 +126,70 @@ def disarm_screenshot(png_or_jpeg: bytes) -> tuple[str, str]:
     return base64.b64encode(res["disarmed_bytes"]).decode("ascii"), "image/webp"
 
 
-async def fetch_via_playwright(target_url: str, tor_proxy: str) -> dict:
-    from playwright.async_api import async_playwright
+async def fetch_via_playwright(target_url: str, tor_proxy: str, task_id: str = "") -> dict:
+    from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
 
-    async with async_playwright() as p:
-        browser = await p.firefox.launch(
-            headless=True,
-            proxy={"server": tor_proxy},
-            firefox_user_prefs={
-                "javascript.enabled": False,
-                "network.proxy.socks_remote_dns": True,
-                "media.peerconnection.enabled": False,
-                "webgl.disabled": True,
-                "privacy.resistFingerprinting": True,
-                "browser.cache.disk.enable": False,
-                "browser.cache.memory.enable": True,
-            },
-        )
-        context = await browser.new_context(viewport={"width": 1280, "height": 800}, accept_downloads=False,
-                                            user_agent="Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0")
-        page = await context.new_page()
+    proxy_cfg = {"server": tor_proxy}
+    # Per-task circuit isolation: distinct SOCKS credentials force Tor to assign separate circuits (FR-02)
+    if task_id:
+        proxy_cfg["username"] = f"task_{task_id}"
+        proxy_cfg["password"] = f"iso_{task_id}"
+
+    max_attempts = 2
+    last_err = None
+
+    for attempt in range(max_attempts):
         try:
-            response = await page.goto(target_url, timeout=40000, wait_until="domcontentloaded")
-            status = response.status if response else 0
-            ctype = (response.headers.get("content-type", "") if response else "").split(";")[0].strip().lower()
-            if ctype and not ctype.startswith(TEXT_CONTENT_TYPES):
-                body = await response.body()
-                return {"status_code": status, "content_type": ctype, "html": None, "binary": body[:MAX_RAW_BYTES], "screenshot": None}
-            content = await page.content()
-            shot = await page.screenshot(type="png")
-            return {"status_code": status, "content_type": ctype or "text/html", "html": content[:MAX_RAW_BYTES], "binary": None, "screenshot": shot}
-        finally:
-            await context.close()
-            await browser.close()
+            async with async_playwright() as p:
+                browser = await p.firefox.launch(
+                    headless=True,
+                    proxy=proxy_cfg,
+                    firefox_user_prefs={
+                        "javascript.enabled": False,
+                        "network.proxy.socks_remote_dns": True,
+                        "media.peerconnection.enabled": False,
+                        "webgl.disabled": True,
+                        "privacy.resistFingerprinting": True,
+                        "browser.cache.disk.enable": False,
+                        "browser.cache.memory.enable": True,
+                    },
+                )
+                context = await browser.new_context(
+                    viewport={"width": 1280, "height": 800},
+                    accept_downloads=False,
+                    user_agent="Mozilla/5.0 (Windows NT 10.0; rv:128.0) Gecko/20100101 Firefox/128.0",
+                )
+                page = await context.new_page()
+                try:
+                    response = await page.goto(target_url, timeout=40000, wait_until="domcontentloaded")
+                    status = response.status if response else 0
+                    ctype = (response.headers.get("content-type", "") if response else "").split(";")[0].strip().lower()
+                    if ctype and not ctype.startswith(TEXT_CONTENT_TYPES):
+                        body = await response.body()
+                        return {"status_code": status, "content_type": ctype, "html": None, "binary": body[:MAX_RAW_BYTES], "screenshot": None}
+                    content = await page.content()
+                    shot = await page.screenshot(type="png")
+                    return {"status_code": status, "content_type": ctype or "text/html", "html": content[:MAX_RAW_BYTES], "binary": None, "screenshot": shot}
+                finally:
+                    await context.close()
+                    await browser.close()
+        except PlaywrightTimeoutError as exc:
+            last_err = exc
+            if attempt < max_attempts - 1:
+                await asyncio.sleep(1.5 * (attempt + 1))
+                continue
+            raise TimeoutError(f"Navigation timed out after {max_attempts} attempts: {exc}")
+        except Exception as exc:
+            err_str = str(exc)
+            last_err = exc
+            if "PROXY_CONNECTION_REFUSED" in err_str:
+                raise ConnectionError(f"TOR_GATEWAY_OFFLINE: {err_str}")
+            if any(k in err_str for k in ("UNKNOWN_HOST", "CONNECTION_REFUSED", "NET_RESET", "504 Gateway")):
+                if attempt < max_attempts - 1:
+                    await asyncio.sleep(1.5 * (attempt + 1))
+                    continue
+                raise ConnectionRefusedError(f"ONION_UNREACHABLE: {err_str}")
+            raise
 
 
 def fixture_page(fixture_name: str) -> dict:
@@ -221,7 +252,7 @@ async def run_sandbox_task(target_url: str, task_id: str) -> dict:
             fetched = fixture_page(host.split(":", 1)[1])
             fetch_method, simulated = "SYNTHETIC_LAB_FIXTURE", True
         elif is_tor_socks_available(tor_proxy):
-            fetched = await fetch_via_playwright(norm_url, tor_proxy)
+            fetched = await fetch_via_playwright(norm_url, tor_proxy, task_id=task_id)
             fetch_method = "TOR_PLAYWRIGHT_FIREFOX_ISOLATED"
         elif lab_sim and not host.endswith(".onion"):
             fetched = await fetch_lab_direct(norm_url)
@@ -256,7 +287,22 @@ async def run_sandbox_task(target_url: str, task_id: str) -> dict:
         return {**base, "status": "SANITIZED_OK", "sha256": snapshot_hash, "raw_sha256": raw_hash,
                 "sanitized_markdown": sanitized_text[:15000], "entities": entities,
                 "screenshot_base64": shot_b64 or None, "screenshot_mime": shot_mime or None}
+    except (TimeoutError, asyncio.TimeoutError) as exc:
+        return _err(task_id, "TIMEOUT", f"Target fetch timed out: {str(exc)[:300]}")
+    except ConnectionError as exc:
+        if "TOR_GATEWAY_OFFLINE" in str(exc):
+            return _err(task_id, "TOR_GATEWAY_OFFLINE", str(exc)[:300])
+        return _err(task_id, "ONION_UNREACHABLE", str(exc)[:300])
+    except ConnectionRefusedError as exc:
+        return _err(task_id, "ONION_UNREACHABLE", f"Hidden service refused connection: {str(exc)[:300]}")
     except Exception as exc:
+        err_msg = str(exc)
+        if "TIMEOUT" in type(exc).__name__.upper() or "timed out" in err_msg.lower():
+            return _err(task_id, "TIMEOUT", err_msg[:300])
+        if "PROXY" in err_msg.upper():
+            return _err(task_id, "TOR_GATEWAY_OFFLINE", err_msg[:300])
+        if any(k in err_msg.upper() for k in ("UNREACHABLE", "UNKNOWN_HOST", "REFUSED")):
+            return _err(task_id, "ONION_UNREACHABLE", err_msg[:300])
         return _err(task_id, "FAILED", f"{type(exc).__name__}: {str(exc)[:300]}")
 
 

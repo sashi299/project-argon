@@ -27,6 +27,8 @@ def test_tor_proxy_hardening_and_socks_policy():
     assert s["read_only"] is True and "ALL" in s["cap_drop"] and any("9051" in p and p.startswith("127.0.0.1") for p in s["ports"])
     torrc = (ROOT / "tor-proxy/torrc.template").read_text()
     assert "SocksPolicy reject *" in torrc
+    assert "IsolateSOCKSAuth" in torrc
+    assert "ControlPort 127.0.0.1:9051" in torrc
 
 
 def test_docker_backend_command_is_locked_down(monkeypatch):
