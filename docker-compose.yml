@@ -1,0 +1,49 @@
+# ARGON v3.1 reference topology.
+#   argon-internal : internal-only network (no route to the internet). Sandbox containers live here.
+#   argon-egress   : only the tor-proxy is attached, giving it (and nothing else) a path out.
+# The sandbox image is launched per task by the backend (SANDBOX_BACKEND=docker). Do NOT mount docker.sock into a
+# network-facing container: run the backend on the host (README) or behind a dedicated, locked-down runner.
+name: argon
+
+networks:
+  argon-internal:
+    name: argon-internal
+    internal: true
+  argon-egress:
+    name: argon-egress
+
+services:
+  tor-proxy:
+    build: ./tor-proxy
+    container_name: argon-tor-proxy
+    environment:
+      TOR_CONTROL_PASSWORD: ${TOR_CONTROL_PASSWORD:?set TOR_CONTROL_PASSWORD in .env}
+    networks: [argon-internal, argon-egress]
+    ports:
+      - "127.0.0.1:9051:9051"   # control port for circuit rotation (Session Burn); bound to localhost only
+    read_only: true
+    tmpfs: [/tmp, /var/lib/tor:uid=1002]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  sandbox-image:                # build-only helper:  docker compose --profile build build sandbox-image
+    build: ./sandbox
+    image: argon-sandbox:3.1
+    profiles: ["build"]
+
+  argon-db:
+    image: pgvector/pgvector:pg16
+    container_name: argon-db
+    environment:
+      POSTGRES_USER: argon
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: argon_osint
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - argon-db-data:/var/lib/postgresql/data
+    profiles: ["postgres"]
+
+volumes:
+  argon-db-data:

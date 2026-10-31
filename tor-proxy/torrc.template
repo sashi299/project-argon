@@ -1,0 +1,10 @@
+# Only private (docker internal network) clients may use the SOCKS port; everything else is rejected.
+SocksPort 0.0.0.0:9050
+SocksPolicy accept 10.0.0.0/8
+SocksPolicy accept 172.16.0.0/12
+SocksPolicy accept 192.168.0.0/16
+SocksPolicy reject *
+ControlPort 0.0.0.0:9051
+DataDirectory /var/lib/tor
+Log notice stdout
+SafeSocks 1
