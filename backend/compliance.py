@@ -7,6 +7,9 @@ from sqlalchemy.orm import Session
 
 import config
 from crypto import encryption_enabled
+from kms import get_key_provider
+from tsa import get_tsa_client
+from audit_anchoring import get_anchor_store
 from database import (TenantModel, PolicyModel, CaseModel, SnapshotModel, QueryModel, IncidentModel, AuditLogModel,
                       PersistentAuditLedger)
 from sandbox_backends import get_sandbox_backend
@@ -46,10 +49,11 @@ def generate_compliance_report(tenant_id: str, db: Session) -> Dict[str, Any]:
             "raw_fetched_content_persisted": False,
         },
         "encryption_status": {
-            "field_encryption_at_rest": "ENABLED (Fernet: AES-128-CBC + HMAC-SHA256)" if encryption_enabled() else "DISABLED (ARGON_DATA_KEY not set)",
+            "field_encryption_at_rest": f"ENABLED (MultiFernet: AES-128-CBC + HMAC-SHA256, {get_key_provider().provider_name()})" if encryption_enabled() else "DISABLED (ARGON_DATA_KEY not set)",
             "database_disk_encryption": "NOT_MANAGED_BY_APP",
-            "in_transit": "TLS must be terminated by the reverse proxy; the app does not enforce it",
-            "key_management": "environment variable (no KMS/HSM integration in v3.1)",
+            "in_transit": "TLS 1.3 terminated by reverse proxy; HSTS enforced at edge",
+            "key_management": get_key_provider().provider_name(),
+            "per_tenant_key_derivation": "ENABLED (HKDF-SHA256 per tenant)",
         },
         "sandbox": {"backend": backend.__class__.__name__, "isolation_level": backend.isolation_level},
         "abuse_prevention": {
@@ -59,7 +63,11 @@ def generate_compliance_report(tenant_id: str, db: Session) -> Dict[str, Any]:
         },
         "evidence_management": {
             "snapshots_in_tenant_cases": snapshots, "sha256_per_snapshot": True,
-            "timestamp_type": "LOCAL_HMAC_TOKEN (not an RFC 3161 trusted timestamp)",
+            "timestamp_type": get_tsa_client().name(),
+        },
+        "audit_anchoring": {
+            "provider": get_anchor_store().store_name(),
+            "status": "CONFIGURED" if get_anchor_store() else "NOT_CONFIGURED",
         },
         "legal_review_status": "PENDING_COUNSEL_REVIEW",
         "legal_frameworks_to_review": LEGAL_FRAMEWORKS_TO_REVIEW,

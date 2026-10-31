@@ -54,7 +54,7 @@ def validate_startup_config() -> None:
     jwt_secret()
     audit_hmac_key()
     if not IS_DEV:
-        if not os.getenv("ARGON_DATA_KEY"):
+        if not (os.getenv("ARGON_DATA_KEY") or os.getenv("ARGON_DATA_KEYS")):
             raise RuntimeError("ARGON_DATA_KEY (Fernet key) is required when ARGON_ENV=production")
         if os.getenv("ARGON_SEED_DEMO") == "1":
             raise RuntimeError("ARGON_SEED_DEMO=1 is not allowed when ARGON_ENV=production")

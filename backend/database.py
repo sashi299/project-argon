@@ -106,7 +106,8 @@ class SnapshotModel(Base):
     case_id = Column(String(64), ForeignKey("cases.id"), nullable=False)
     sha256 = Column(String(64), nullable=False, index=True)
     captured_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-    timestamp_token = Column(String(256), nullable=True)
+    timestamp_token = Column(Text, nullable=True)
+    timestamp_type = Column(String(32), default="LOCAL_HMAC")
     sanitised_text = Column(Text, nullable=True)
     image_refs = Column(Text, default="[]")  # JSON list
     
@@ -189,20 +190,11 @@ class AlertModel(Base):
 # ----------------------------------------------------------------------------------------------
 # Evidence timestamp token (LOCAL HMAC token - NOT an RFC 3161 trusted timestamp; see docs)
 # ----------------------------------------------------------------------------------------------
-def make_timestamp_token(sha256: str, captured_iso: str) -> str:
-    mac = hmac.new(config.audit_hmac_key(), f"ts|{sha256}|{captured_iso}".encode(), hashlib.sha256).hexdigest()
-    return f"local-hmac-v1:{captured_iso}:{mac}"
-
-def verify_timestamp_token(sha256: str, token: str | None) -> bool:
-    if not token or not token.startswith("local-hmac-v1:"):
-        return False
-    try:
-        _, rest = token.split("local-hmac-v1:", 1)
-        captured_iso, mac = rest.rsplit(":", 1)
-    except ValueError:
-        return False
-    expected = hmac.new(config.audit_hmac_key(), f"ts|{sha256}|{captured_iso}".encode(), hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, mac)
+from tsa import (
+    make_local_hmac_token as make_timestamp_token,
+    verify_timestamp_token,
+    create_timestamp_token,
+)
 
 
 # ----------------------------------------------------------------------------------------------
@@ -374,7 +366,7 @@ class PersistentAuditLedger:
             self._write_checkpoint(db, count, last_hash)
             return {"record_count": count, "last_hash": last_hash}
 
-    def verify_integrity(self) -> tuple[bool, Optional[str]]:
+    def verify_integrity(self, external: bool = False, anchor_store: Any = None) -> tuple[bool, Optional[str]]:
         with SessionLocal() as db:
             records = db.query(AuditLogModel).order_by(AuditLogModel.id.asc()).all()
             checkpoints = db.query(AuditCheckpointModel).order_by(AuditCheckpointModel.id.asc()).all()
@@ -394,6 +386,14 @@ class PersistentAuditLedger:
                     return False, f"Truncation detected: checkpoint {c.id} anchors {c.record_count} records, ledger has {len(records)}"
                 if records[c.record_count - 1].hash_this != c.last_hash if c.record_count else False:
                     return False, f"Checkpoint {c.id} does not match record {c.record_count}"
+
+            if external:
+                from audit_anchoring import verify_external_anchors
+                ext_valid, ext_msg = verify_external_anchors(anchor_store)
+                if not ext_valid:
+                    return False, ext_msg
+                return True, f"VERIFIED_VALID ({ext_msg})"
+
             if not records:
                 return True, "EMPTY_LEDGER"
             return True, "VERIFIED_VALID"

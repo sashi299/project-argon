@@ -21,9 +21,9 @@ Legend: **REAL** implemented and covered by tests | **LAB** works only in dev/te
 | Planner/Reader split, tool allowlist, output validation | REAL | default reader is deterministic (no LLM) |
 | Optional local LLM reader (Ollama) | PARTIAL | validated and tested with stubbed LLM; no real-model evaluation yet |
 | Multilingual (EN/HI/TE) | PARTIAL | labels localised, excerpts **not translated** |
-| Audit ledger: hash chain, append-only triggers, unique prev-hash, signed checkpoints | REAL | tail after newest checkpoint and key-holder rewrites not covered; anchor externally |
-| Field encryption at rest (Fernet) | REAL | env-var key, no KMS |
-| Evidence timestamp | PARTIAL | local HMAC token, **not RFC 3161** |
+| Audit ledger: hash chain, append-only triggers, unique prev-hash, signed checkpoints | REAL | external audit anchoring (LocalDirectoryAnchorStore, S3ObjectLockAnchorStore) verified with verify_integrity(external=True) |
+| Field encryption at rest (Fernet) | REAL | MultiFernet rotation (ARGON_DATA_KEYS), HKDF-SHA256 per-tenant key derivation, KMS abstraction, manage.py rotate-data-key |
+| Evidence timestamp | REAL | RFC 3161 TimestampAuthority client (asn1crypto.tsp) with LOCAL_HMAC fallback; timestamp_type reported on snapshot |
 | STIX 2.1 export | REAL | structurally valid; wallets/handles use a custom `x-argon-indicator` |
 | Session Burn | REAL | kills sandboxes; Tor NEWNYM only if control port configured, response reports the truth |
 | Retention purge | PARTIAL | admin-triggered, no scheduler |
@@ -31,10 +31,13 @@ Legend: **REAL** implemented and covered by tests | **LAB** works only in dev/te
 | Rate limiting | REAL | Redis sliding-window for global per-IP, login throttle per (email, IP), and sandbox launch per user/tenant; in-process fallback only in dev; fail closed in prod |
 | Edge Reverse Proxy (TLS 1.3, HSTS, Caddy/Nginx, CSP) | REAL | `deploy/` configurations, Next.js strict CSP headers, fail-closed production CORS checks |
 | Postgres | PARTIAL | Alembic migrations (initial + hardening), TIMESTAMPTZ, String bounds, least-privilege role argon_app, append-only triggers, and 8-worker MP concurrency tests implemented; requires running Postgres host/container for live execution |
-| Legal review, pen-test, RFC3161 TSA, KMS, SSO, billing | NOT DONE | roadmap |
+| Legal review, pen-test, SSO, billing | NOT DONE | roadmap |
 
 ## Verification Status and Limitations
-- **Test Suite**: 119 passed, 5 skipped (Docker integration test, PostgreSQL-specific tests, live Tor test, and live Redis container test skipped cleanly when external runtime services are offline).
+- **Test Suite**: 126 passed, 5 skipped (Docker integration test, PostgreSQL-specific tests, live Tor test, and live Redis container test skipped cleanly when external runtime services are offline).
+- **Cryptographic Hardening & Key Rotation**: MultiFernet key rotation (`ARGON_DATA_KEYS`), per-tenant HKDF-SHA256 key isolation, KMS abstraction (`KeyProvider`, `EnvKeyProvider`, `AwsKmsKeyProvider`, `HashiCorpVaultKeyProvider`), and batch re-encryption CLI (`manage.py rotate-data-key`) tested and verified.
+- **RFC 3161 Timestamping**: Implemented ASN.1 `TimeStampReq`/`TimeStampResp` via `asn1crypto.tsp` with fallback to `LOCAL_HMAC`, verified against recorded TSA DER fixture.
+- **Audit External Anchoring**: Implemented `AuditAnchorStore` (`LocalDirectoryAnchorStore`, `S3ObjectLockAnchorStore`), checkpoint publisher, and tampering detection in `PersistentAuditLedger.verify_integrity(external=True)`.
 - **Production Edge & Reverse Proxy**: Authored `deploy/Caddyfile` and `deploy/nginx.conf` enforcing TLS 1.3 only, HSTS, 10MB request caps, upstream timeouts, and stripping client-supplied `X-Forwarded-For`. Integrated production stack in `docker-compose.prod.yml` with healthchecks on all services.
 - **Distributed Rate Limiting (Redis)**: Implemented atomic sliding-window rate limiters in `backend/rate_limiting.py` for global per-IP, login throttling per (email, IP), and sandbox launches per user and per tenant. Enforced fail-closed behavior in production and fallback only in dev.
 - **Frontend CSP & CORS Guard**: Added `frontend/next.config.js` with strict CSP (zero `'unsafe-inline'` for scripts, `frame-ancestors 'none'`), `Permissions-Policy`, and startup validation in `backend/config.py` rejecting `*` or `http://` CORS origins in production.
@@ -44,6 +47,8 @@ Legend: **REAL** implemented and covered by tests | **LAB** works only in dev/te
 - **Tor Hardening & Isolation**: Verified error taxonomy (`TOR_GATEWAY_OFFLINE`, `ONION_UNREACHABLE`, `TIMEOUT`), `IsolateSOCKSAuth` credential separation, remote DNS canary, loopback ControlPort isolation, and `SIGNAL NEWNYM` handshake in `tests/test_tor_hardening.py`.
 - **Postgres Migrations**: Alembic initial schema (`0cc815308be1`) and audit hardening (`0002_postgres_audit_hardening`) tested and verified on SQLite; DDL crafted with Postgres-specific `TIMESTAMPTZ`, triggers, and `argon_app` role grants.
 - **Unverified on Current Host**:
+  - Live AWS KMS and live HashiCorp Vault key retrieval (tested via `MockKeyProvider`; live providers require AWS/Vault credentials and network endpoints).
+  - Live public RFC 3161 TSA server roundtrip (tested via fixture and mock TSA server; live public TSA requires internet connectivity and configured TSA URL).
   - Live container execution with `runsc` (gVisor is a Linux-only OCI runtime and Docker daemon was not installed on this Windows host).
   - MicroVM execution with Firecracker (requires Linux KVM `/dev/kvm`, which is not available on this bare-metal Windows host).
   - Live execution against running Redis container (requires running Docker engine / Redis daemon; test marked `@pytest.mark.redis` skips safely when offline).

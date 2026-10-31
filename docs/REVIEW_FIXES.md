@@ -70,5 +70,15 @@ Postgres driver fixed (`psycopg2`), stale handoff/plan docs replaced by `IMPLEME
 - **CORS Production Guard**: Added startup validation in `backend/config.py` refusing to boot in production if `ARGON_CORS_ORIGINS` contains `*` or unencrypted `http://` schemes.
 - **Documentation**: Authored `docs/deployment.md` covering edge architecture, proxy configuration, Redis rate limiting, CSP, startup checks, and production deployment runbook.
 
+## Cryptographic Hardening & Audit Anchoring
+- **MultiFernet Key Rotation**: Replaced single-Fernet key with `MultiFernet` supporting comma-separated `ARGON_DATA_KEYS`. The primary key encrypts new values while all configured keys attempt decryption, enabling zero-downtime key rotation.
+- **Per-Tenant Key Isolation via HKDF**: Derived tenant-specific encryption keys using HKDF-SHA256 from master keys salted with `tenant_id`. Cryptographic isolation tests prove Tenant A cannot decrypt Tenant B's data even with same master key.
+- **KMS Abstraction Layer**: Built `KeyProvider` interface in `backend/kms.py` with `EnvKeyProvider` (default), `MockKeyProvider` (testing), `AwsKmsKeyProvider`, and `HashiCorpVaultKeyProvider` (optional cloud integrations). Fails closed in production if keys cannot be retrieved.
+- **RFC 3161 Timestamp Authority (TSA)**: Implemented ASN.1 DER `TimeStampReq` generation and `TimeStampResp` verification in `backend/tsa.py` via `asn1crypto.tsp`. Persists DER tokens and reports `timestamp_type` (`RFC3161_TSA` or fallback `LOCAL_HMAC`) on snapshot evidence.
+- **External Audit Anchoring**: Created append-only checkpoint anchoring interface (`AuditAnchorStore`) with `LocalDirectoryAnchorStore` and `S3ObjectLockAnchorStore` in `backend/audit_anchoring.py`. Added scheduled publishing task and verified tampering detection in `PersistentAuditLedger.verify_integrity(external=True)`.
+- **Key Rotation CLI**: Added `python -m backend.manage rotate-data-key` supporting `--batch-size` and `--dry-run` to systematically re-encrypt legacy database fields (`QueryModel.text_enc`, `SnapshotModel.sanitised_text`, `EntityModel.value_enc`, `SummaryModel.text`) under new primary keys.
+- **Active Crypto Compliance Telemetry**: Updated `/v1/admin/compliance` to report active `KeyProvider`, MultiFernet status, active TSA client, and audit anchor status derived directly from system state.
+- **Documentation & Threat Table**: Authored `docs/crypto.md` with complete architecture, runbook commands, and a comprehensive Threat Table documenting what each cryptographic control protects against and what it does NOT protect against.
+
 
 

@@ -28,10 +28,11 @@ from url_guard import validate_target_url, UrlRejected
 from auth_models import LoginRequest, LoginResponse, UserProfileResponse
 from auth import (verify_password, create_access_token, verify_totp, get_current_user, require_role,
                   login_throttle, client_ip, _DUMMY_HASH)
+from tsa import create_timestamp_token, verify_timestamp_token
 from database import (
     init_db, SessionLocal, PersistentAuditLedger, UserModel, PolicyModel, CaseModel, QueryModel, TaskModel,
     SnapshotModel, EntityModel, SummaryModel, IncidentModel, AuditLogModel, WatchlistModel, AlertModel,
-    SYSTEM_TENANT_ID, make_timestamp_token, verify_timestamp_token, purge_expired_cases,
+    SYSTEM_TENANT_ID, make_timestamp_token, purge_expired_cases,
 )
 
 IS_DEV = config.IS_DEV
@@ -111,15 +112,16 @@ def get_case_for(db, user, case_id: str, create: bool = False, title: str | None
     return case
 
 
-def persist_snapshot(db, case_id: str, snapshot_id: str, out: Dict[str, Any]) -> SnapshotModel:
+def persist_snapshot(db, case_id: str, snapshot_id: str, out: Dict[str, Any], tenant_id: Optional[str] = None) -> SnapshotModel:
     captured = datetime.now(timezone.utc)
     sha = out.get("sha256") or hashlib.sha256(b"empty").hexdigest()
+    ts_token, ts_type = create_timestamp_token(sha)
     snap = SnapshotModel(id=snapshot_id, source_id=out.get("url_hash"), case_id=case_id, sha256=sha, captured_at=captured,
-                         timestamp_token=make_timestamp_token(sha, captured.isoformat()),
-                         sanitised_text=encrypt_field(out.get("sanitized_markdown", "")))
+                         timestamp_token=ts_token, timestamp_type=ts_type,
+                         sanitised_text=encrypt_field(out.get("sanitized_markdown", ""), tenant_id=tenant_id))
     db.add(snap)
     for ent in out.get("entities", []):
-        db.add(EntityModel(snapshot_id=snapshot_id, type=ent["type"], value_enc=encrypt_field(ent["value"]), confidence=ent["confidence"]))
+        db.add(EntityModel(snapshot_id=snapshot_id, type=ent["type"], value_enc=encrypt_field(ent["value"], tenant_id=tenant_id), confidence=ent["confidence"]))
     return snap
 
 
@@ -236,7 +238,7 @@ async def browser_render_endpoint(req: BrowserRenderRequest, user=Depends(analys
 
     _, _, _, translations = orchestrator.reader_synthesize("Interactive Browser Navigation", snapshot_id, out, "EN")
     if out["status"] == "SANITIZED_OK":
-        persist_snapshot(db, case.id, snapshot_id, out)
+        persist_snapshot(db, case.id, snapshot_id, out, tenant_id=user["tenant_id"])
         db.commit()
     return {
         "status": "OK", "url": target, "title": f"Navigated: {target}", "snapshot_id": snapshot_id if out["status"] == "SANITIZED_OK" else None,
@@ -261,7 +263,7 @@ async def submit_investigation_query(req: QueryRequest, user=Depends(analyst_use
     rec = audit(user, f"QUERY_{code}"[:150], task_id)
 
     db.add(QueryModel(id=query_id, tenant_id=user["tenant_id"], user_id=user["user_id"], case_id=case.id,
-                      text_enc=encrypt_field(req.query_text), purpose=req.purpose, policy_decision=code[:64]))
+                      text_enc=encrypt_field(req.query_text, tenant_id=user["tenant_id"]), purpose=req.purpose, policy_decision=code[:64]))
     task = TaskModel(id=task_id, query_id=query_id, state="RUNNING" if allowed else "BLOCKED", sandbox_id=f"box-{task_id}",
                      budget_json=json.dumps({"max_pages": min(policy["max_pages"], 1), "timeout_sec": 45}))
     db.add(task)
@@ -293,8 +295,8 @@ async def submit_investigation_query(req: QueryRequest, user=Depends(analyst_use
     findings, flags, citations, translations, reader_mode = await orchestrator.analyse(req.query_text, snapshot_id, out, (req.language or "EN"))
     ok_status = out.get("status") in ("SANITIZED_OK", "NON_HTML_CONTENT_RECORDED")
     if out.get("status") == "SANITIZED_OK":
-        persist_snapshot(db, case.id, snapshot_id, out)
-    db.add(SummaryModel(id=f"sum-{uuid.uuid4().hex[:8]}", task_id=task_id, text=encrypt_field(findings),
+        persist_snapshot(db, case.id, snapshot_id, out, tenant_id=user["tenant_id"])
+    db.add(SummaryModel(id=f"sum-{uuid.uuid4().hex[:8]}", task_id=task_id, text=encrypt_field(findings, tenant_id=user["tenant_id"]),
                         citations_json=json.dumps([c.model_dump() for c in citations]), unsupported_flags=json.dumps(flags)))
     task.state = "DONE" if ok_status else "FAILED"
     task.ended_at = datetime.now(timezone.utc)
@@ -329,10 +331,11 @@ async def get_snapshot_evidence(snapshot_id: str, user=Depends(analyst_user), db
     audit(user, "AUDIT_EVIDENCE_ACCESS", snapshot_id)
     return {"snapshot_id": snap.id, "case_id": snap.case_id, "sha256": snap.sha256,
             "captured_at": snap.captured_at.isoformat() if snap.captured_at else None,
-            "timestamp_token": snap.timestamp_token, "timestamp_valid": verify_timestamp_token(snap.sha256, snap.timestamp_token),
-            "timestamp_type": "LOCAL_HMAC_TOKEN (not RFC 3161)",
-            "sanitized_markdown": decrypt_field(snap.sanitised_text),
-            "entities": [{"type": e.type, "value": decrypt_field(e.value_enc), "confidence": e.confidence} for e in ents]}
+            "timestamp_token": snap.timestamp_token,
+            "timestamp_valid": verify_timestamp_token(snap.sha256, snap.timestamp_token, snap.timestamp_type),
+            "timestamp_type": snap.timestamp_type or "LOCAL_HMAC",
+            "sanitized_markdown": decrypt_field(snap.sanitised_text, tenant_id=user["tenant_id"]),
+            "entities": [{"type": e.type, "value": decrypt_field(e.value_enc, tenant_id=user["tenant_id"]), "confidence": e.confidence} for e in ents]}
 
 
 # =============================================================================================== cases / export
