@@ -33,7 +33,7 @@ class TenantModel(Base):
     plan = Column(String(64), default="TEAM")
     policy_id = Column(String(64), nullable=True)
     kms_key_ref = Column(String(128), default="local-software-vault")
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 class UserModel(Base):
     __tablename__ = "users"
@@ -64,7 +64,7 @@ class CaseModel(Base):
     title = Column(String(256), nullable=False)
     owner_id = Column(String(64), nullable=False)
     retention_days = Column(Integer, default=90)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     
     snapshots = relationship("SnapshotModel", back_populates="case", cascade="all, delete-orphan")
 
@@ -77,7 +77,7 @@ class QueryModel(Base):
     text_enc = Column(Text, nullable=False)
     purpose = Column(Text, nullable=False)
     policy_decision = Column(String(64), nullable=False)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 class TaskModel(Base):
     __tablename__ = "tasks"
@@ -85,8 +85,8 @@ class TaskModel(Base):
     query_id = Column(String(64), ForeignKey("queries.id"), nullable=False)
     state = Column(String(32), default="QUEUED")  # QUEUED, RUNNING, SANITISING, ANALYSING, DONE, FAILED, BLOCKED
     sandbox_id = Column(String(64), nullable=True)
-    started_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-    ended_at = Column(DateTime, nullable=True)
+    started_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    ended_at = Column(DateTime(timezone=True), nullable=True)
     budget_json = Column(Text, default="{}")
 
 class SourceModel(Base):
@@ -94,8 +94,8 @@ class SourceModel(Base):
     id = Column(String(64), primary_key=True)
     onion_url_hash = Column(String(64), nullable=False, index=True)
     category = Column(String(64), default="THREAT_LEAK_SITE")
-    first_seen = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-    last_seen = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    first_seen = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    last_seen = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     status = Column(String(32), default="ACTIVE")
     reliability_score = Column(Float, default=0.85)
 
@@ -105,8 +105,8 @@ class SnapshotModel(Base):
     source_id = Column(String(64), nullable=True)
     case_id = Column(String(64), ForeignKey("cases.id"), nullable=False)
     sha256 = Column(String(64), nullable=False, index=True)
-    captured_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-    timestamp_token = Column(String(128), nullable=True)
+    captured_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    timestamp_token = Column(String(256), nullable=True)
     sanitised_text = Column(Text, nullable=True)
     image_refs = Column(Text, default="[]")  # JSON list
     
@@ -139,7 +139,7 @@ class IncidentModel(Base):
     type = Column(String(64), nullable=False)
     handled_by = Column(String(64), default="SECURITY_AUTOMATION")
     status = Column(String(32), default="SEALED")
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 class AuditLogModel(Base):
     __tablename__ = "audit_logs"
@@ -170,20 +170,20 @@ class WatchlistModel(Base):
     severity = Column(String(32), default="HIGH")       # CRITICAL, HIGH, MEDIUM, LOW
     alert_channel = Column(String(64), default="WEBHOOK")
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 class AlertModel(Base):
     __tablename__ = "alerts"
     id = Column(String(64), primary_key=True)
     tenant_id = Column(String(64), nullable=False, index=True)
     watchlist_id = Column(String(64), ForeignKey("watchlists.id"), nullable=False)
-    matched_term = Column(String(256), nullable=False)
-    source_url = Column(String(512), nullable=False)
+    matched_term = Column(String(512), nullable=False)
+    source_url = Column(String(2048), nullable=False)
     snapshot_id = Column(String(64), nullable=True)
     severity = Column(String(32), default="HIGH")
     excerpt = Column(Text, nullable=False)
     status = Column(String(32), default="NEW")
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
 # ----------------------------------------------------------------------------------------------
@@ -222,11 +222,12 @@ def _install_sqlite_append_only_triggers(conn):
         ))
 
 def init_db():
-    Base.metadata.create_all(bind=engine)
+    if config.IS_DEV or os.getenv("ARGON_ENV") == "test":
+        Base.metadata.create_all(bind=engine)
     with engine.begin() as conn:
         if engine.dialect.name == "sqlite":
             _install_sqlite_append_only_triggers(conn)
-        # Postgres: see docs/postgres_audit_hardening.sql (REVOKE UPDATE/DELETE + trigger) - applied by the DBA.
+        # Postgres: schema migrations and audit hardening triggers applied via Alembic / DBA scripts
 
     with SessionLocal() as db:
         if not db.query(TenantModel).filter_by(id=SYSTEM_TENANT_ID).first():
@@ -323,8 +324,9 @@ class PersistentAuditLedger:
             return last.hash_this if last else GENESIS_HASH
 
     def append(self, tenant_id: str, actor: str, action: str, obj_ref: str) -> dict:
+        import time, random
         last_exc = None
-        for _ in range(8):
+        for _ in range(16):
             with _ledger_lock:
                 try:
                     with SessionLocal() as db:
@@ -332,7 +334,13 @@ class PersistentAuditLedger:
                             db.execute(text("SELECT pg_advisory_xact_lock(731400)"))
                         last = self._last(db)
                         prev_hash = last.hash_this if last else GENESIS_HASH
-                        seq = db.query(AuditLogModel).count() + 1
+                        if last and last.id and last.id.startswith("aud-"):
+                            try:
+                                seq = int(last.id.split("-", 1)[1]) + 1
+                            except ValueError:
+                                seq = db.query(AuditLogModel).count() + 1
+                        else:
+                            seq = db.query(AuditLogModel).count() + 1
                         rec_id = f"aud-{seq:08d}"
                         ts = datetime.now(timezone.utc).isoformat()
                         payload = f"{prev_hash}|{tenant_id}|{actor}|{action}|{obj_ref}|{ts}"
@@ -346,6 +354,7 @@ class PersistentAuditLedger:
                                 "object": str(obj_ref)[:256], "hash_prev": prev_hash, "hash_this": hash_this, "ts": ts}
                 except IntegrityError as exc:   # another process appended concurrently -> retry on the new tail
                     last_exc = exc
+            time.sleep(random.uniform(0.01, 0.05))
         raise RuntimeError(f"audit append failed after retries: {last_exc}")
 
     @staticmethod
