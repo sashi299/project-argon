@@ -36,13 +36,14 @@ docker compose --profile build build sandbox-image    # builds argon-sandbox:3.1
 docker compose up -d tor-proxy                        # needs TOR_CONTROL_PASSWORD in .env
 export ARGON_ENV=production SANDBOX_BACKEND=docker ARGON_JWT_SECRET=... ARGON_AUDIT_KEY=... ARGON_DATA_KEY=... \
        DATABASE_URL=postgresql+psycopg2://argon:...@localhost:5432/argon_osint TOR_CONTROL_HOST=127.0.0.1 TOR_CONTROL_PASSWORD=...
-python backend/manage.py create-tenant ten-acme "Acme SOC"
-python backend/manage.py create-user ten-acme alice@acme.example analyst        # prompts for password, prints TOTP URI
+cd backend && alembic upgrade head                    # applies schema migrations and audit hardening triggers
+python manage.py create-tenant ten-acme "Acme SOC"
+python manage.py create-user ten-acme alice@acme.example analyst        # prompts for password, prints TOTP URI
 uvicorn main:app --host 127.0.0.1 --port 8000       # behind a TLS-terminating reverse proxy
 ```
 The backend refuses to start in production without the secrets, and refuses demo seeding / fixtures / lab simulation.
 Run the backend on the host (it launches sandbox containers through the Docker CLI); do not mount `docker.sock` into a network-facing container.
-Apply `docs/postgres_audit_hardening.sql` on PostgreSQL.
+Database schema management in production is handled via Alembic (`alembic upgrade head`), which also applies PostgreSQL audit hardening triggers (`docs/postgres_audit_hardening.sql`).
 
 ## Security model in one paragraph
 Every route except `/`, `/v1/health`, `/v1/auth/login` needs a bearer token; users must exist, be ACTIVE and match the token's role/tenant;

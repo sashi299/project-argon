@@ -7,3 +7,4 @@ httpx==0.27.2
 PyJWT==2.9.0
 pyotp==2.9.0
 cryptography==43.0.1
+alembic==1.14.0
