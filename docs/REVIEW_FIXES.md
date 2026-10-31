@@ -34,3 +34,11 @@ search no longer pads unrelated results, case-id mismatch in STIX export button 
 ## Hygiene
 `.gitignore`, no DB files or `node_modules` in the archive, `requirements*.txt` completed (PyJWT, pyotp, cryptography, nh3, httpx ...), backend `Dockerfile` non-root,
 Postgres driver fixed (`psycopg2`), stale handoff/plan docs replaced by `IMPLEMENTATION_STATUS.md`.
+
+## PostgreSQL First-Class Backend Integration
+- **Dialect fixes**: Converted all `DateTime` columns to `DateTime(timezone=True)` for PostgreSQL `TIMESTAMPTZ` compatibility; expanded URL and token string bounds (`AlertModel.source_url` to `String(2048)`, `timestamp_token` to `String(256)`).
+- **Alembic migrations**: Introduced Alembic schema migrations in `backend/alembic/` (`0cc815308be1_initial_schema.py` and `0002_postgres_audit_hardening.py`); production relies on `alembic upgrade head` rather than `create_all()`.
+- **Audit Hardening & Least-Privilege Role**: Hardening migration applies `argon_audit_append_only()` triggers to reject `UPDATE` and `DELETE` on audit tables; configures least-privilege role `argon_app` with restricted permissions.
+- **Multiprocessing Concurrency**: Added 8-worker x 50-append test to verify unbroken audit chain under high process contention with `pg_advisory_xact_lock` and jittered backoff.
+- **Removed Unused Infrastructure**: Replaced `pgvector` with standard `postgres:16-alpine` in `docker-compose.yml` since vector search is not used by the in-memory inverted index.
+- **Pytest Switch**: Added `--postgres` CLI option / `ARGON_TEST_POSTGRES` switch in `tests/conftest.py` with SQLite default.

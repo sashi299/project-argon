@@ -28,5 +28,11 @@ Legend: **REAL** implemented and covered by tests | **LAB** works only in dev/te
 | Retention purge | PARTIAL | admin-triggered, no scheduler |
 | Compliance report | REAL | derived from system state; legal status = PENDING_COUNSEL_REVIEW |
 | Rate limiting | PARTIAL | in-process; enforce at reverse proxy for multi-worker |
-| Postgres | NOT TESTED | config + SQL provided, never run here |
+| Postgres | PARTIAL | Alembic migrations (initial + hardening), TIMESTAMPTZ, String bounds, least-privilege role argon_app, append-only triggers, and 8-worker MP concurrency tests implemented; requires running Postgres host/container for live execution |
 | Legal review, pen-test, RFC3161 TSA, KMS, SSO, billing | NOT DONE | roadmap |
+
+## Verification Status and Limitations
+- **SQLite Test Suite**: 96 tests passed cleanly with 0 regressions.
+- **Postgres Migrations**: Alembic initial schema (`0cc815308be1`) and audit hardening (`0002_postgres_audit_hardening`) tested and verified on SQLite; DDL crafted with Postgres-specific `TIMESTAMPTZ`, triggers, and `argon_app` role grants.
+- **Unverified on Current Host**: Live execution against `docker compose up argon-db` or a live PostgreSQL daemon could not be exercised because Docker and PostgreSQL services were unavailable on this machine (tests guarded via `--postgres` CLI option).
+
