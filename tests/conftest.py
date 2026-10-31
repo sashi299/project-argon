@@ -17,8 +17,14 @@ ANALYST_PW, ADMIN_PW = "Analyst-Test-Pass-2026!", "Admin-Test-Pass-2026!"
 HASHLIST = Path(_tmp) / "bad_hashes.txt"
 HASHLIST.write_text("# test list\n")
 
+_existing_db = os.environ.get("DATABASE_URL")
+if not _existing_db:
+    _default_db = f"sqlite:///{_tmp}/test.db"
+else:
+    _default_db = _existing_db
+
 os.environ.update({
-    "ARGON_ENV": "test", "DATABASE_URL": f"sqlite:///{_tmp}/test.db",
+    "ARGON_ENV": "test", "DATABASE_URL": _default_db,
     "ARGON_JWT_SECRET": "x" * 48, "ARGON_AUDIT_KEY": "y" * 48, "ARGON_DATA_KEY": Fernet.generate_key().decode(),
     "ARGON_SEED_DEMO": "1", "ARGON_DEMO_TENANT": "ten-test-01", "ARGON_DEMO_ANALYST_PASSWORD": ANALYST_PW,
     "ARGON_DEMO_ADMIN_PASSWORD": ADMIN_PW, "ARGON_DEMO_TOTP_SECRET": TEST_TOTP,
@@ -28,6 +34,27 @@ os.environ.update({
 
 import pytest                                  # noqa: E402
 from fastapi.testclient import TestClient      # noqa: E402
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--postgres",
+        action="store",
+        nargs="?",
+        const=os.getenv("DATABASE_URL", "postgresql+psycopg2://argon:argon_dev_pass@localhost:5432/argon_osint"),
+        default=None,
+        help="Run tests against PostgreSQL. Optionally specify connection string.",
+    )
+
+
+def pytest_configure(config):
+    pg_url = config.getoption("--postgres")
+    if pg_url:
+        os.environ["DATABASE_URL"] = pg_url
+
+
+def is_postgres() -> bool:
+    return os.environ.get("DATABASE_URL", "").startswith("postgresql")
 
 
 @pytest.fixture(scope="session")
