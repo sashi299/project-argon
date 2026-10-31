@@ -212,7 +212,7 @@ async def search_catalogue(q: str = Query(..., min_length=1, max_length=200), us
 
 @app.post("/v1/browser/render")
 async def browser_render_endpoint(req: BrowserRenderRequest, user=Depends(analyst_user), db=Depends(get_db)):
-    if not sandbox_limiter.allow(user["user_id"]):
+    if not sandbox_limiter.allow(user["user_id"], user["tenant_id"]):
         raise HTTPException(status_code=429, detail="Sandbox launch rate limit exceeded")
     policy = tenant_policy(db, user["tenant_id"])
     allowed, code = evaluate_query_policy(req.url, req.purpose or "", req.mode, req.url, policy)   # no silent mode widening
@@ -252,7 +252,7 @@ async def browser_render_endpoint(req: BrowserRenderRequest, user=Depends(analys
 async def submit_investigation_query(req: QueryRequest, user=Depends(analyst_user), db=Depends(get_db)):
     if not req.target_onion_url:
         raise HTTPException(status_code=400, detail="TARGET_REQUIRED: supply target_onion_url (use /v1/search to discover catalogue entries)")
-    if not sandbox_limiter.allow(user["user_id"]):
+    if not sandbox_limiter.allow(user["user_id"], user["tenant_id"]):
         raise HTTPException(status_code=429, detail="Sandbox launch rate limit exceeded")
     task_id, query_id, snapshot_id = f"tsk-{uuid.uuid4().hex[:8]}", f"qry-{uuid.uuid4().hex[:8]}", f"snp-{uuid.uuid4().hex[:8]}"
     case = get_case_for(db, user, req.case_id, create=True)

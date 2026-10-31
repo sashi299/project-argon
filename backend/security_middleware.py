@@ -2,10 +2,12 @@ import os
 import time
 import threading
 import collections
-from typing import Dict, List
+from typing import Dict, List, Optional
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response, JSONResponse
+
+from rate_limiting import create_ip_limiter, create_sandbox_limiter
 
 
 def _client_ip(request: Request) -> str:
@@ -17,33 +19,25 @@ def _client_ip(request: Request) -> str:
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
-    """Sliding-window per-IP limiter (in-process). For multi-worker deployments enforce limits at the reverse proxy / Redis."""
+    """Sliding-window per-IP limiter: Redis-backed in production, in-process in dev."""
 
-    def __init__(self, app, max_requests: int = 180, window_seconds: int = 60):
+    def __init__(self, app, max_requests: int = 240, window_seconds: int = 60, limiter=None):
         super().__init__(app)
         self.max_requests = int(os.getenv("RATE_LIMIT_RPM", str(max_requests)))
         self.window_seconds = window_seconds
-        self._hist: Dict[str, List[float]] = collections.defaultdict(list)
-        self._lock = threading.Lock()
-        self._last_sweep = time.time()
+        self.limiter = limiter or create_ip_limiter()
 
     async def dispatch(self, request: Request, call_next):
         if request.method == "OPTIONS":
             return await call_next(request)
-        ip, now = _client_ip(request), time.time()
-        with self._lock:
-            if now - self._last_sweep > self.window_seconds:      # drop idle clients so the dict cannot grow forever
-                for k in [k for k, v in self._hist.items() if not v or v[-1] < now - self.window_seconds]:
-                    self._hist.pop(k, None)
-                self._last_sweep = now
-            hist = [t for t in self._hist[ip] if t > now - self.window_seconds]
-            if len(hist) >= self.max_requests:
-                self._hist[ip] = hist
-                retry = int(self.window_seconds - (now - hist[0])) + 1
-                return JSONResponse(status_code=429, content={"error": "RATE_LIMIT_EXCEEDED", "detail": f"Limit {self.max_requests}/min"},
-                                    headers={"Retry-After": str(max(1, retry))})
-            hist.append(now)
-            self._hist[ip] = hist
+        ip = _client_ip(request)
+        allowed, retry_after = self.limiter.check_and_record(ip)
+        if not allowed:
+            return JSONResponse(
+                status_code=429,
+                content={"error": "RATE_LIMIT_EXCEEDED", "detail": f"Limit {self.max_requests}/min"},
+                headers={"Retry-After": str(max(1, retry_after))},
+            )
         return await call_next(request)
 
 
@@ -62,23 +56,14 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
 
 class ActionLimiter:
-    """Per-key fixed budget for expensive actions (sandbox launches). key is usually user_id."""
+    """Sandbox launch limiter per user and per tenant."""
 
-    def __init__(self, max_calls: int, window: int = 60):
-        self.max_calls, self.window = max_calls, window
-        self._calls: Dict[str, List[float]] = collections.defaultdict(list)
-        self._lock = threading.Lock()
+    def __init__(self, max_calls: Optional[int] = None, window: int = 60, limiter=None):
+        self.limiter = limiter or create_sandbox_limiter()
 
-    def allow(self, key: str) -> bool:
-        now = time.time()
-        with self._lock:
-            calls = [t for t in self._calls[key] if t > now - self.window]
-            if len(calls) >= self.max_calls:
-                self._calls[key] = calls
-                return False
-            calls.append(now)
-            self._calls[key] = calls
-            return True
+    def allow(self, user_id: str, tenant_id: Optional[str] = None) -> bool:
+        allowed, _ = self.limiter.allow(user_id, tenant_id)
+        return allowed
 
 
 def apply_security_stack(app):

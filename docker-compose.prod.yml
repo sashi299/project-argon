@@ -1,0 +1,157 @@
+# Project ARGON Production Compose Stack
+# Multi-container isolated topology with explicit healthchecks and least-privilege networks.
+
+name: argon-prod
+
+networks:
+  argon-public:
+    name: argon-public
+  argon-internal:
+    name: argon-internal
+    internal: true
+  argon-egress:
+    name: argon-egress
+
+volumes:
+  argon-db-data:
+  argon-redis-data:
+  caddy-data:
+  caddy-config:
+
+services:
+  reverse-proxy:
+    image: caddy:2-alpine
+    container_name: argon-edge-proxy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      ARGON_DOMAIN: ${ARGON_DOMAIN:-localhost}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - argon-public
+    depends_on:
+      argon-api:
+        condition: service_healthy
+      argon-frontend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "caddy", "validate", "--config", "/etc/caddy/Caddyfile"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  argon-api:
+    build: ./backend
+    container_name: argon-api
+    restart: unless-stopped
+    environment:
+      ARGON_ENV: production
+      ARGON_TRUSTED_PROXY: "1"
+      ARGON_JWT_SECRET: ${ARGON_JWT_SECRET:?set in .env}
+      ARGON_DATA_KEY: ${ARGON_DATA_KEY:?set in .env}
+      ARGON_AUDIT_KEY: ${ARGON_AUDIT_KEY:?set in .env}
+      ARGON_CORS_ORIGINS: ${ARGON_CORS_ORIGINS:?set in .env}
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-argon}:${POSTGRES_PASSWORD}@argon-db:5432/${POSTGRES_DB:-argon_osint}
+      REDIS_URL: redis://argon-redis:6379/0
+      TOR_SOCKS_PROXY: socks5://tor-proxy:9050
+      TOR_CONTROL_PASSWORD: ${TOR_CONTROL_PASSWORD}
+      SANDBOX_BACKEND: ${SANDBOX_BACKEND:-docker}
+      ARGON_ALLOW_FIXTURES: "0"
+      ARGON_LAB_SIMULATION: "0"
+      ARGON_SEED_DEMO: "0"
+    networks:
+      - argon-public
+      - argon-internal
+    depends_on:
+      argon-db:
+        condition: service_healthy
+      argon-redis:
+        condition: service_healthy
+      tor-proxy:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/v1/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  argon-frontend:
+    build: ./frontend
+    container_name: argon-frontend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: /v1
+    networks:
+      - argon-public
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:3000').then(r => r.ok ? process.exit(0) : process.exit(1)).catch(() => process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  argon-db:
+    image: postgres:16-alpine
+    container_name: argon-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-argon}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-argon_osint}
+    volumes:
+      - argon-db-data:/var/lib/postgresql/data
+    networks:
+      - argon-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-argon} -d $${POSTGRES_DB:-argon_osint}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  argon-redis:
+    image: redis:7-alpine
+    container_name: argon-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
+    volumes:
+      - argon-redis-data:/data
+    networks:
+      - argon-internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  tor-proxy:
+    build: ./tor-proxy
+    container_name: argon-tor-proxy
+    restart: unless-stopped
+    environment:
+      TOR_CONTROL_PASSWORD: ${TOR_CONTROL_PASSWORD:?set in .env}
+    networks:
+      - argon-internal
+      - argon-egress
+    ports:
+      - "127.0.0.1:9051:9051"
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/lib/tor:uid=1002
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 9050"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

@@ -60,4 +60,15 @@ Postgres driver fixed (`psycopg2`), stale handoff/plan docs replaced by `IMPLEME
 - **Empirical Benchmarks**: Measured real local execution performance on this host in `docs/benchmarks.md` (cold start: 531.66 ms, p95: 533.53 ms, memory: 25.87 MB). Recorded `NOT MEASURED` with technical reasons for Docker, gVisor, and Firecracker.
 - **Documentation**: Authored `docs/gvisor.md` (installation, verification, and fail-closed rules), `docs/firecracker_design.md` (microVM architecture), and `docs/benchmarks.md` (measured and unmeasured isolation metrics).
 
+## Production Edge, Redis Rate Limiting & Frontend CSP
+- **Reverse Proxy Edge Configurations**: Created `deploy/Caddyfile` and `deploy/nginx.conf` enforcing TLS 1.3 only, HSTS (`max-age=31536000; includeSubDomains; preload`), 10MB body limits, 5s-60s timeouts, and stripping client-provided `X-Forwarded-For` before setting the real client IP.
+- **Trusted Proxy Semantics**: Configured backend `_client_ip` to trust `X-Forwarded-For` only when `ARGON_TRUSTED_PROXY=1` is explicitly set behind the trusted reverse proxy, preventing client IP spoofing and rate-limit evasion.
+- **Production Compose Stack**: Created `docker-compose.prod.yml` orchestrating `reverse-proxy`, `argon-api`, `argon-frontend`, `argon-db`, `argon-redis`, and `tor-proxy` with isolated networks (`argon-public`, `argon-internal`, `argon-egress`) and explicit container healthchecks.
+- **Redis-Backed Sliding-Window Limiter**: Replaced in-process limits with Redis ZSET sliding-window rate limiters in `backend/rate_limiting.py` for global per-IP requests (240 RPM), login failures per (email, IP) with 5-failure lockout, and dual-layer sandbox launch quotas per user (10/min) and per tenant (30/min).
+- **Fail-Closed Redis Policy**: Required `REDIS_URL` in production; missing Redis or connection drop fails closed (`RedisConnectionError`) rather than falling back. In-process memory limiters are retained strictly as a fallback in dev/test (`config.IS_DEV`).
+- **Frontend Security Headers & CSP**: Added `frontend/next.config.js` enforcing strict CSP with zero `'unsafe-inline'` for scripts, `frame-ancestors 'none'`, and restricted `Permissions-Policy`.
+- **CORS Production Guard**: Added startup validation in `backend/config.py` refusing to boot in production if `ARGON_CORS_ORIGINS` contains `*` or unencrypted `http://` schemes.
+- **Documentation**: Authored `docs/deployment.md` covering edge architecture, proxy configuration, Redis rate limiting, CSP, startup checks, and production deployment runbook.
+
+
 

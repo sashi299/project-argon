@@ -28,12 +28,16 @@ Legend: **REAL** implemented and covered by tests | **LAB** works only in dev/te
 | Session Burn | REAL | kills sandboxes; Tor NEWNYM only if control port configured, response reports the truth |
 | Retention purge | PARTIAL | admin-triggered, no scheduler |
 | Compliance report | REAL | derived from system state; legal status = PENDING_COUNSEL_REVIEW |
-| Rate limiting | PARTIAL | in-process; enforce at reverse proxy for multi-worker |
+| Rate limiting | REAL | Redis sliding-window for global per-IP, login throttle per (email, IP), and sandbox launch per user/tenant; in-process fallback only in dev; fail closed in prod |
+| Edge Reverse Proxy (TLS 1.3, HSTS, Caddy/Nginx, CSP) | REAL | `deploy/` configurations, Next.js strict CSP headers, fail-closed production CORS checks |
 | Postgres | PARTIAL | Alembic migrations (initial + hardening), TIMESTAMPTZ, String bounds, least-privilege role argon_app, append-only triggers, and 8-worker MP concurrency tests implemented; requires running Postgres host/container for live execution |
 | Legal review, pen-test, RFC3161 TSA, KMS, SSO, billing | NOT DONE | roadmap |
 
 ## Verification Status and Limitations
-- **Test Suite**: 110 passed, 4 skipped (Docker integration test, PostgreSQL-specific tests, and live Tor test skipped cleanly when external runtime services are offline).
+- **Test Suite**: 119 passed, 5 skipped (Docker integration test, PostgreSQL-specific tests, live Tor test, and live Redis container test skipped cleanly when external runtime services are offline).
+- **Production Edge & Reverse Proxy**: Authored `deploy/Caddyfile` and `deploy/nginx.conf` enforcing TLS 1.3 only, HSTS, 10MB request caps, upstream timeouts, and stripping client-supplied `X-Forwarded-For`. Integrated production stack in `docker-compose.prod.yml` with healthchecks on all services.
+- **Distributed Rate Limiting (Redis)**: Implemented atomic sliding-window rate limiters in `backend/rate_limiting.py` for global per-IP, login throttling per (email, IP), and sandbox launches per user and per tenant. Enforced fail-closed behavior in production and fallback only in dev.
+- **Frontend CSP & CORS Guard**: Added `frontend/next.config.js` with strict CSP (zero `'unsafe-inline'` for scripts, `frame-ancestors 'none'`), `Permissions-Policy`, and startup validation in `backend/config.py` rejecting `*` or `http://` CORS origins in production.
 - **Isolation Hardening & gVisor**: Added `GVisorBackend` with `--runtime=runsc`, fail-closed detection via `docker info --format '{{json .Runtimes}}'` with 30s TTL cache, production default logic (gVisor if registered, else Docker, never local), and strict isolation levels (`NONE_PROCESS_ONLY_DEV`, `CONTAINER`, `CONTAINER_GVISOR`, `MICROVM_NOT_IMPLEMENTED`).
 - **Firecracker Architecture**: Detailed microVM design in `docs/firecracker_design.md` detailing jailer (cgroups v2, chroot, UID/GID drop, seccomp), snapshot restore, one-way `AF_VSOCK` communication, and `dm-verity` rootfs immutability. All performance numbers are marked as unmeasured design targets.
 - **Benchmarks**: Measured real local execution performance on this host in `docs/benchmarks.md` (cold start: 531.66 ms, p95 latency: 533.53 ms, memory: 25.87 MB). Docker, gVisor, and Firecracker are honestly recorded as `NOT MEASURED` due to host platform constraints.
@@ -42,6 +46,7 @@ Legend: **REAL** implemented and covered by tests | **LAB** works only in dev/te
 - **Unverified on Current Host**:
   - Live container execution with `runsc` (gVisor is a Linux-only OCI runtime and Docker daemon was not installed on this Windows host).
   - MicroVM execution with Firecracker (requires Linux KVM `/dev/kvm`, which is not available on this bare-metal Windows host).
+  - Live execution against running Redis container (requires running Docker engine / Redis daemon; test marked `@pytest.mark.redis` skips safely when offline).
   - Live execution against `docker compose up argon-db`, running `tor-proxy`, and live `.onion` rendezvous could not be exercised because Docker and Tor daemons were unavailable on this machine.
 
 

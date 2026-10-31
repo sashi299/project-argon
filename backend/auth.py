@@ -58,36 +58,10 @@ def verify_totp(secret: str, code: str) -> bool:
         return False
 
 
+from rate_limiting import create_login_throttle
+
 # ---------------------------------------------------------------- login throttling
-class LoginThrottle:
-    """Per (email, ip) failure counter: MAX_FAILURES within WINDOW seconds => locked until window passes."""
-    MAX_FAILURES = 5
-    WINDOW = 15 * 60
-
-    def __init__(self):
-        self._fails: Dict[str, List[float]] = collections.defaultdict(list)
-        self._lock = threading.Lock()
-
-    def _prune(self, key: str, now: float):
-        self._fails[key] = [t for t in self._fails[key] if t > now - self.WINDOW]
-        if not self._fails[key]:
-            self._fails.pop(key, None)
-
-    def is_locked(self, key: str) -> bool:
-        with self._lock:
-            now = time.time()
-            self._prune(key, now)
-            return len(self._fails.get(key, [])) >= self.MAX_FAILURES
-
-    def record_failure(self, key: str):
-        with self._lock:
-            self._fails[key].append(time.time())
-
-    def reset(self, key: str):
-        with self._lock:
-            self._fails.pop(key, None)
-
-login_throttle = LoginThrottle()
+login_throttle = create_login_throttle()
 
 
 # ---------------------------------------------------------------- tokens

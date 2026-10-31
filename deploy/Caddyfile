@@ -1,0 +1,69 @@
+# Project ARGON Production Caddy Reverse Proxy Configuration
+# Enforces TLS 1.3 only, HSTS, request limits, timeouts, and sanitized proxy headers
+
+{
+    # Global options
+    servers {
+        trusted_proxies static private_ranges
+    }
+    # Log format
+    log {
+        output stdout
+        format json
+        level INFO
+    }
+}
+
+:443, {$ARGON_DOMAIN:localhost} {
+    # 1. Enforce TLS 1.3 only
+    tls internal {
+        protocols tls1.3
+    }
+
+    # 2. Strict Security Headers
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    # 3. Request Body Size Limit (10MB maximum payload)
+    request_body {
+        max_size 10MB
+    }
+
+    # 4. Proxy API requests to FastAPI backend
+    handle /v1/* {
+        reverse_proxy argon-api:8000 {
+            # Strip untrusted client-supplied X-Forwarded-For header and set real client IP
+            header_up -X-Forwarded-For
+            header_up X-Forwarded-For {remote_host}
+            header_up X-Forwarded-Proto {scheme}
+            header_up X-Forwarded-Host {host}
+            header_up Host {host}
+
+            # Enforce upstream connection timeouts
+            transport http {
+                response_header_timeout 60s
+                dial_timeout 5s
+            }
+        }
+    }
+
+    # 5. Serve Next.js frontend for all other requests
+    handle {
+        reverse_proxy argon-frontend:3000 {
+            transport http {
+                response_header_timeout 30s
+                dial_timeout 5s
+            }
+        }
+    }
+}
+
+# Redirect HTTP to HTTPS
+:80 {
+    redir https://{host}{uri} permanent
+}

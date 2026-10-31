@@ -1,0 +1,218 @@
+import os
+import time
+import pytest
+import config
+from unittest.mock import MagicMock, patch
+
+# Ensure backend path is importable
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
+
+
+def test_cors_refuses_http_and_wildcard_in_production(monkeypatch):
+    monkeypatch.setattr(config, "IS_DEV", False)
+    monkeypatch.setenv("ARGON_JWT_SECRET", "A" * 48)
+    monkeypatch.setenv("ARGON_AUDIT_KEY", "B" * 48)
+    monkeypatch.setenv("ARGON_DATA_KEY", "k" * 32)
+    monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
+    monkeypatch.delenv("ARGON_SEED_DEMO", raising=False)
+    monkeypatch.delenv("ARGON_ALLOW_FIXTURES", raising=False)
+    monkeypatch.delenv("ARGON_LAB_SIMULATION", raising=False)
+
+    # Insecure wildcard
+    monkeypatch.setenv("ARGON_CORS_ORIGINS", "*")
+    with pytest.raises(RuntimeError, match="Insecure CORS origin"):
+        config.validate_startup_config()
+
+    # Insecure http:// origin
+    monkeypatch.setenv("ARGON_CORS_ORIGINS", "http://insecure.example.com")
+    with pytest.raises(RuntimeError, match="Insecure CORS origin"):
+        config.validate_startup_config()
+
+    # Mixed origins with one insecure http://
+    monkeypatch.setenv("ARGON_CORS_ORIGINS", "https://trusted.example.com,http://rogue.example.com")
+    with pytest.raises(RuntimeError, match="Insecure CORS origin"):
+        config.validate_startup_config()
+
+
+def test_cors_accepts_https_in_production(monkeypatch):
+    monkeypatch.setattr(config, "IS_DEV", False)
+    monkeypatch.setenv("ARGON_JWT_SECRET", "A" * 48)
+    monkeypatch.setenv("ARGON_AUDIT_KEY", "B" * 48)
+    monkeypatch.setenv("ARGON_DATA_KEY", "k" * 32)
+    monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
+    monkeypatch.delenv("ARGON_SEED_DEMO", raising=False)
+    monkeypatch.delenv("ARGON_ALLOW_FIXTURES", raising=False)
+    monkeypatch.delenv("ARGON_LAB_SIMULATION", raising=False)
+    monkeypatch.setenv("ARGON_CORS_ORIGINS", "https://app.argon.internal,https://admin.argon.internal")
+
+    # Should not raise
+    config.validate_startup_config()
+
+
+def test_redis_required_in_production_config(monkeypatch):
+    monkeypatch.setattr(config, "IS_DEV", False)
+    monkeypatch.setenv("ARGON_JWT_SECRET", "A" * 48)
+    monkeypatch.setenv("ARGON_AUDIT_KEY", "B" * 48)
+    monkeypatch.setenv("ARGON_DATA_KEY", "k" * 32)
+    monkeypatch.delenv("ARGON_SEED_DEMO", raising=False)
+    monkeypatch.delenv("ARGON_ALLOW_FIXTURES", raising=False)
+    monkeypatch.delenv("ARGON_LAB_SIMULATION", raising=False)
+    monkeypatch.setenv("ARGON_CORS_ORIGINS", "https://app.argon.internal")
+    monkeypatch.delenv("REDIS_URL", raising=False)
+
+    with pytest.raises(RuntimeError, match="REDIS_URL is required when ARGON_ENV=production"):
+        config.validate_startup_config()
+
+
+def test_redis_sliding_window_limiter():
+    from rate_limiting import RedisSlidingWindowLimiter
+
+    mock_redis = MagicMock()
+    # Mock pipeline for sliding window
+    pipe = MagicMock()
+    mock_redis.pipeline.return_value.__enter__.return_value = pipe
+    
+    # 1st call: count is 2 (below limit 5)
+    pipe.execute.return_value = [0, 2, True, True]
+    limiter = RedisSlidingWindowLimiter(mock_redis, prefix="test:ip", max_requests=5, window_seconds=60)
+
+    allowed, retry = limiter.check_and_record("192.168.1.100")
+    assert allowed is True
+    assert retry == 0
+
+    # 2nd call: count is 5 (at limit 5 -> blocked)
+    pipe.execute.return_value = [0, 5, True, True]
+    allowed, retry = limiter.check_and_record("192.168.1.100")
+    assert allowed is False
+    assert retry > 0
+
+
+def test_redis_login_throttle():
+    from rate_limiting import RedisLoginThrottle
+
+    mock_redis = MagicMock()
+    pipe = MagicMock()
+    mock_redis.pipeline.return_value.__enter__.return_value = pipe
+
+    throttle = RedisLoginThrottle(mock_redis)
+
+    # 4 failures: not locked
+    mock_redis.zcard.return_value = 4
+    assert throttle.is_locked("analyst@example.com", "10.0.0.1") is False
+
+    # 5 failures: locked
+    mock_redis.zcard.return_value = 5
+    assert throttle.is_locked("analyst@example.com", "10.0.0.1") is True
+
+    # Record failure
+    throttle.record_failure("analyst@example.com", "10.0.0.1")
+    assert pipe.zadd.called
+
+    # Reset failure
+    throttle.reset("analyst@example.com", "10.0.0.1")
+    assert mock_redis.delete.called
+
+
+def test_redis_sandbox_limiter_user_and_tenant():
+    from rate_limiting import RedisSandboxLaunchLimiter
+
+    mock_redis = MagicMock()
+    pipe = MagicMock()
+    mock_redis.pipeline.return_value.__enter__.return_value = pipe
+
+    limiter = RedisSandboxLaunchLimiter(
+        mock_redis,
+        user_max_per_min=5,
+        tenant_max_per_min=10,
+    )
+
+    # Both under budget
+    mock_redis.zcard.side_effect = [2, 4]  # user count=2, tenant count=4
+    allowed, reason = limiter.allow("usr-001", "ten-001")
+    assert allowed is True
+    assert reason is None
+
+    # User budget exceeded
+    mock_redis.zcard.side_effect = [5, 4]  # user count=5, tenant count=4
+    allowed, reason = limiter.allow("usr-001", "ten-001")
+    assert allowed is False
+    assert "USER_RATE_LIMIT_EXCEEDED" in reason
+
+    # Tenant budget exceeded (even if user is fine)
+    mock_redis.zcard.side_effect = [1, 10]  # user count=1, tenant count=10
+    allowed, reason = limiter.allow("usr-001", "ten-001")
+    assert allowed is False
+    assert "TENANT_RATE_LIMIT_EXCEEDED" in reason
+
+
+def test_fail_closed_in_production_when_redis_unavailable(monkeypatch):
+    monkeypatch.setattr(config, "IS_DEV", False)
+    monkeypatch.setenv("REDIS_URL", "redis://nonexistent-host:6379/0")
+
+    from rate_limiting import get_redis_client, RedisConnectionError
+    # In production, get_redis_client fails closed rather than returning None
+    with pytest.raises(RedisConnectionError):
+        get_redis_client(required=True)
+
+
+def test_dev_fallback_when_redis_unavailable(monkeypatch):
+    monkeypatch.setattr(config, "IS_DEV", True)
+    monkeypatch.delenv("REDIS_URL", raising=False)
+
+    from rate_limiting import get_redis_client
+    # In dev, returns None so caller can fall back to in-process memory limiter
+    client = get_redis_client(required=False)
+    assert client is None
+
+
+def test_next_config_csp_and_security_headers():
+    import re
+    next_config_path = Path(__file__).resolve().parent.parent / "frontend" / "next.config.js"
+    assert next_config_path.exists(), "next.config.js must exist in frontend/"
+
+    content = next_config_path.read_text(encoding="utf-8")
+
+    # Must specify Content-Security-Policy
+    assert "Content-Security-Policy" in content
+    # No unsafe-inline for scripts
+    match = re.search(r'script-src\s+([^",;]+)', content)
+    assert match, "script-src directive must be present in CSP"
+    script_src = match.group(1)
+    assert "'unsafe-inline'" not in script_src, f"script-src must not contain 'unsafe-inline', got: {script_src}"
+    # frame-ancestors none
+    assert "frame-ancestors 'none'" in content
+    # Permissions-Policy
+    assert "Permissions-Policy" in content
+
+
+@pytest.mark.redis
+def test_live_redis_container_integration(monkeypatch):
+    redis_url = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
+    import redis
+    try:
+        r = redis.from_url(redis_url, socket_timeout=1.0)
+        r.ping()
+    except Exception as exc:
+        pytest.skip(f"Live Redis not available: {exc}")
+
+    from rate_limiting import RedisSlidingWindowLimiter
+    limiter = RedisSlidingWindowLimiter(r, prefix="test:live:ip", max_requests=3, window_seconds=2)
+    test_key = "127.0.0.99"
+    
+    # Clean up test key
+    r.delete(f"test:live:ip:{test_key}")
+
+    assert limiter.check_and_record(test_key)[0] is True
+    assert limiter.check_and_record(test_key)[0] is True
+    assert limiter.check_and_record(test_key)[0] is True
+    # 4th should be blocked
+    allowed, retry = limiter.check_and_record(test_key)
+    assert allowed is False
+    assert retry > 0
+
+    # Wait for window to slide
+    time.sleep(2.1)
+    assert limiter.check_and_record(test_key)[0] is True
+    r.delete(f"test:live:ip:{test_key}")
