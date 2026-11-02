@@ -139,6 +139,7 @@ def test_kms_abstraction_providers(monkeypatch):
 
 
 def test_rfc3161_tsa_client_and_fallback(monkeypatch):
+    from asn1crypto import tsp, algos, cms
     sha = hashlib.sha256(b"sanitized evidence payload").hexdigest()
 
     # Case 1: Unconfigured TSA falls back to LOCAL_HMAC
@@ -150,24 +151,62 @@ def test_rfc3161_tsa_client_and_fallback(monkeypatch):
     # Tampered sha fails verification
     assert tsa_client.verify_timestamp("0" * 64, token, ts_type) is False
 
-    # Case 2: Configured TSA with synthetic response fixture
+    # Case 2: Configured TSA with real ASN.1 DER token verification
+    # Construct genuine TSTInfo ASN.1 structure
+    tst_info = tsp.TSTInfo({
+        "version": 1,
+        "policy": "1.2.3.4.1",
+        "message_imprint": tsp.MessageImprint({
+            "hash_algorithm": algos.DigestAlgorithm({"algorithm": "sha256"}),
+            "hashed_message": bytes.fromhex(sha),
+        }),
+        "serial_number": 12345,
+        "gen_time": "20261102120000Z",
+    })
+    token_rfc = base64.b64encode(tst_info.dump()).decode("ascii")
+
+    # Honest reporting: imprint matches but CA bundle unverified -> IMPRINT_ONLY_UNVERIFIED_SIGNATURE
+    assert tsa_client.verify_timestamp(sha, token_rfc, "RFC_3161") == "IMPRINT_ONLY_UNVERIFIED_SIGNATURE"
+    # Tampered sha fails
+    assert tsa_client.verify_timestamp("0" * 64, token_rfc, "RFC_3161") is False
+
+    # Also test with signed_data ContentInfo wrapper
+    signed_resp = tsp.TimeStampResp({
+        "status": tsp.PKIStatusInfo({"status": 0}),
+        "time_stamp_token": cms.ContentInfo({
+            "content_type": "signed_data",
+            "content": cms.SignedData({
+                "version": 3,
+                "digest_algorithms": [algos.DigestAlgorithm({"algorithm": "sha256"})],
+                "encap_content_info": cms.EncapsulatedContentInfo({
+                    "content_type": "1.2.840.113549.1.9.16.1.4",
+                    "content": tst_info,
+                }),
+                "signer_infos": [],
+            }),
+        }),
+    })
+    b64_content_info = base64.b64encode(signed_resp["time_stamp_token"].dump()).decode("ascii")
+    assert tsa_client.verify_timestamp(sha, b64_content_info, "RFC_3161") == "IMPRINT_ONLY_UNVERIFIED_SIGNATURE"
+    assert tsa_client.verify_timestamp("0" * 64, b64_content_info, "RFC_3161") is False
+
+    # Case 3: Async request execution with mocked TSA endpoint
     monkeypatch.setenv("ARGON_TSA_URL", "https://tsa.example.org/timestamp")
-    
-    # Mock HTTP response containing valid DER timestamp token
-    # We construct a synthetic DER structure or use mock
-    dummy_der_token = b"MOCK_RFC3161_DER_TIMESTAMP_TOKEN_FIXTURE_BYTES"
-    dummy_b64 = base64.b64encode(dummy_der_token).decode("ascii")
+    client_with_tsa = TimestampAuthorityClient()
 
-    def mock_tsa_request(self, digest_hex):
-        return dummy_b64, "RFC_3161"
+    class MockAsyncResponse:
+        content = signed_resp.dump()
+        status_code = 200
+        def raise_for_status(self):
+            pass
 
-    monkeypatch.setattr(TimestampAuthorityClient, "request_timestamp", mock_tsa_request)
-    monkeypatch.setattr(TimestampAuthorityClient, "verify_timestamp", lambda s, h, t, tp: tp == "RFC_3161" and t == dummy_b64)
+    async def mock_async_post(*args, **kwargs):
+        return MockAsyncResponse()
 
-    token_rfc, ts_type_rfc = create_timestamp_token(sha)
-    assert ts_type_rfc == "RFC_3161"
-    assert token_rfc == dummy_b64
-    assert verify_timestamp_token(sha, token_rfc, ts_type_rfc) is True
+    monkeypatch.setattr("httpx.AsyncClient.post", mock_async_post)
+    token_out, type_out = client_with_tsa.request_timestamp(sha)
+    assert type_out == "RFC_3161"
+    assert client_with_tsa.verify_timestamp(sha, token_out, type_out) == "IMPRINT_ONLY_UNVERIFIED_SIGNATURE"
 
 
 def test_audit_external_anchoring_detects_tampering(monkeypatch):
