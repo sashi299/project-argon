@@ -301,3 +301,63 @@ def test_playwright_nextjs_csp_nonce_hydration_no_violations():
     finally:
         server.shutdown()
 
+
+def test_redis_failure_returns_503_in_production(client, monkeypatch):
+    from rate_limiting import RedisConnectionError
+    import auth
+
+    # Mock login_throttle to raise RedisConnectionError (simulating Redis outage during auth/rate check)
+    monkeypatch.setattr(auth.login_throttle, "is_locked", MagicMock(side_effect=RedisConnectionError("Redis down")))
+
+    res = client.post("/v1/auth/login", json={"email": "analyst@example.com", "password": "password", "totp_code": "123456"})
+    assert res.status_code == 503
+    assert res.json()["error"] == "SERVICE_UNAVAILABLE"
+    assert "Rate limiting service unavailable" in res.json()["detail"]
+
+
+def test_atomic_lua_sliding_window_and_sandbox_limiter():
+    from rate_limiting import RedisSlidingWindowLimiter, RedisSandboxLaunchLimiter, SLIDING_WINDOW_LUA, SANDBOX_LIMITER_LUA
+
+    # Verify Lua script definitions are valid and non-empty
+    assert "ZREMRANGEBYSCORE" in SLIDING_WINDOW_LUA
+    assert "ZCARD" in SLIDING_WINDOW_LUA
+    assert "ZADD" in SLIDING_WINDOW_LUA
+    assert "EXPIRE" in SLIDING_WINDOW_LUA
+
+    assert "user_key" in SANDBOX_LIMITER_LUA
+    assert "tenant_key" in SANDBOX_LIMITER_LUA
+
+    # Mock redis with eval returning results
+    mock_redis = MagicMock()
+    # 1. Allowed call
+    mock_redis.eval.return_value = [1, 0]
+    limiter = RedisSlidingWindowLimiter(mock_redis, prefix="test:lua:ip", max_requests=10, window_seconds=60)
+    allowed, retry = limiter.check_and_record("10.0.0.1")
+    assert allowed is True
+    assert retry == 0
+    assert mock_redis.eval.called
+
+    # 2. Blocked call
+    mock_redis.eval.return_value = [0, 60]
+    allowed, retry = limiter.check_and_record("10.0.0.1")
+    assert allowed is False
+    assert retry == 60
+
+    # 3. Sandbox limiter via Lua: code 0 = ok, 1 = user exceeded, 2 = tenant exceeded
+    sb_limiter = RedisSandboxLaunchLimiter(mock_redis, user_max_per_min=5, tenant_max_per_min=10)
+    mock_redis.eval.return_value = 0
+    allowed, reason = sb_limiter.allow("usr-01", "ten-01")
+    assert allowed is True
+    assert reason is None
+
+    mock_redis.eval.return_value = 1
+    allowed, reason = sb_limiter.allow("usr-01", "ten-01")
+    assert allowed is False
+    assert "USER_RATE_LIMIT_EXCEEDED" in reason
+
+    mock_redis.eval.return_value = 2
+    allowed, reason = sb_limiter.allow("usr-01", "ten-01")
+    assert allowed is False
+    assert "TENANT_RATE_LIMIT_EXCEEDED" in reason
+
+

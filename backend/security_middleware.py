@@ -31,7 +31,17 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if request.method == "OPTIONS":
             return await call_next(request)
         ip = _client_ip(request)
-        allowed, retry_after = self.limiter.check_and_record(ip)
+        try:
+            allowed, retry_after = self.limiter.check_and_record(ip)
+        except Exception as exc:
+            from rate_limiting import RedisConnectionError
+            if isinstance(exc, RedisConnectionError):
+                return JSONResponse(
+                    status_code=503,
+                    content={"error": "SERVICE_UNAVAILABLE", "detail": "Rate limiting service unavailable (fail closed)"},
+                    headers={"Retry-After": "30"},
+                )
+            raise
         if not allowed:
             return JSONResponse(
                 status_code=429,

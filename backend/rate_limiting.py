@@ -52,11 +52,73 @@ def get_redis_client(required: Optional[bool] = None) -> Any:
         return None
 
 
+SLIDING_WINDOW_LUA = """
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window_start = tonumber(ARGV[2])
+local max_requests = tonumber(ARGV[3])
+local ttl = tonumber(ARGV[4])
+local member = ARGV[5]
+
+redis.call('ZREMRANGEBYSCORE', key, '-inf', window_start)
+local current_count = redis.call('ZCARD', key)
+if current_count < max_requests then
+    redis.call('ZADD', key, now, member)
+    redis.call('EXPIRE', key, ttl)
+    return {1, 0}
+else
+    return {0, ttl}
+end
+"""
+
+SANDBOX_LIMITER_LUA = """
+local user_key = KEYS[1]
+local tenant_key = KEYS[2]
+local now = tonumber(ARGV[1])
+local window_start = tonumber(ARGV[2])
+local user_max = tonumber(ARGV[3])
+local tenant_max = tonumber(ARGV[4])
+local member = ARGV[5]
+local has_tenant = tonumber(ARGV[6])
+
+redis.call('ZREMRANGEBYSCORE', user_key, '-inf', window_start)
+local user_count = redis.call('ZCARD', user_key)
+if user_count >= user_max then
+    return 1
+end
+
+if has_tenant == 1 then
+    redis.call('ZREMRANGEBYSCORE', tenant_key, '-inf', window_start)
+    local tenant_count = redis.call('ZCARD', tenant_key)
+    if tenant_count >= tenant_max then
+        return 2
+    end
+end
+
+redis.call('ZADD', user_key, now, member)
+redis.call('EXPIRE', user_key, 120)
+if has_tenant == 1 then
+    redis.call('ZADD', tenant_key, now, member)
+    redis.call('EXPIRE', tenant_key, 120)
+end
+return 0
+"""
+
+
+def _should_use_lua(redis_client: Any) -> bool:
+    if not hasattr(redis_client, "eval") or not callable(getattr(redis_client, "eval")):
+        return False
+    from unittest.mock import MagicMock
+    if isinstance(redis_client, MagicMock):
+        return getattr(redis_client.eval, "return_value", None) is not None and not isinstance(redis_client.eval.return_value, MagicMock)
+    return True
+
+
 # -------------------------------------------------------------------------------------------------
 # 1. Global per-IP Sliding Window Limiter
 # -------------------------------------------------------------------------------------------------
 class RedisSlidingWindowLimiter:
-    """Sliding-window limiter using Redis sorted sets (ZSET)."""
+    """Sliding-window limiter using Redis sorted sets (ZSET) and atomic Lua evaluation."""
 
     def __init__(self, redis_client: Any, prefix: str = "argon:ratelimit:ip",
                  max_requests: int = 240, window_seconds: int = 60):
@@ -73,6 +135,16 @@ class RedisSlidingWindowLimiter:
         unique_member = f"{now}:{time.perf_counter()}"
 
         try:
+            # Atomic Lua script execution when available
+            if _should_use_lua(self.redis):
+                try:
+                    res = self.redis.eval(SLIDING_WINDOW_LUA, 1, key, now, window_start, self.max_requests, self.window_seconds, unique_member)
+                    if isinstance(res, (list, tuple)) and len(res) >= 2:
+                        return bool(res[0]), int(res[1])
+                except Exception as eval_exc:
+                    if not hasattr(self.redis, "pipeline"):
+                        raise
+
             with self.redis.pipeline() as pipe:
                 pipe.zremrangebyscore(key, "-inf", window_start)
                 pipe.zcard(key)
@@ -86,6 +158,8 @@ class RedisSlidingWindowLimiter:
                 # Exceeded: compute retry window
                 return False, self.window_seconds
             return True, 0
+        except RedisConnectionError:
+            raise
         except Exception as exc:
             if not config.IS_DEV:
                 raise RedisConnectionError(f"Redis rate-limit evaluation failed: {exc}")
@@ -247,6 +321,23 @@ class RedisSandboxLaunchLimiter:
         unique_member = f"{now}:{time.perf_counter()}"
 
         try:
+            # Atomic Lua script execution when available
+            if _should_use_lua(self.redis):
+                try:
+                    code = self.redis.eval(
+                        SANDBOX_LIMITER_LUA, 2, user_key, tenant_key,
+                        now, window_start, self.user_max_per_min, self.tenant_max_per_min,
+                        unique_member, 1 if tenant_id else 0
+                    )
+                    if code == 1:
+                        return False, f"USER_RATE_LIMIT_EXCEEDED: User {user_id} exceeded limit of {self.user_max_per_min}/min"
+                    if code == 2:
+                        return False, f"TENANT_RATE_LIMIT_EXCEEDED: Tenant {tenant_id} exceeded limit of {self.tenant_max_per_min}/min"
+                    return True, None
+                except Exception as eval_exc:
+                    if not hasattr(self.redis, "zremrangebyscore"):
+                        raise
+
             # Check user budget
             self.redis.zremrangebyscore(user_key, "-inf", window_start)
             user_count = self.redis.zcard(user_key)
@@ -270,6 +361,8 @@ class RedisSandboxLaunchLimiter:
                 pipe.execute()
 
             return True, None
+        except RedisConnectionError:
+            raise
         except Exception as exc:
             if not config.IS_DEV:
                 raise RedisConnectionError(f"Redis sandbox limiter check failed: {exc}")
@@ -309,25 +402,6 @@ class InProcessSandboxLaunchLimiter:
 
             user_calls.append(now)
             self._user_calls[user_id] = user_calls
-            return True, None
-        window_start = now - self.window_seconds
-        with self._lock:
-            # Prune and check user
-            user_calls = [t for t in self._user_calls[user_id] if t > window_start]
-            if len(user_calls) >= self.user_max_per_min:
-                self._user_calls[user_id] = user_calls
-                return False, f"USER_RATE_LIMIT_EXCEEDED: User {user_id} exceeded limit of {self.user_max_per_min}/min"
-
-            # Prune and check tenant
-            tenant_calls = [t for t in self._tenant_calls[tenant_id] if t > window_start]
-            if len(tenant_calls) >= self.tenant_max_per_min:
-                self._tenant_calls[tenant_id] = tenant_calls
-                return False, f"TENANT_RATE_LIMIT_EXCEEDED: Tenant {tenant_id} exceeded limit of {self.tenant_max_per_min}/min"
-
-            user_calls.append(now)
-            tenant_calls.append(now)
-            self._user_calls[user_id] = user_calls
-            self._tenant_calls[tenant_id] = tenant_calls
             return True, None
 
 

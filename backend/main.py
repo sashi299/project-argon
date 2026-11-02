@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, Literal
 
 from fastapi import FastAPI, HTTPException, Depends, Query, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 import config
@@ -22,6 +23,7 @@ from sandbox_backends import get_sandbox_backend
 from crawler_service import DarkWebCrawlerService
 from search_index import get_search_index
 from security_middleware import apply_security_stack, ActionLimiter
+from rate_limiting import RedisConnectionError
 from compliance import generate_compliance_report
 from crypto import encrypt_field, decrypt_field
 from url_guard import validate_target_url, UrlRejected
@@ -45,6 +47,15 @@ _origins = [o.strip() for o in os.getenv("ARGON_CORS_ORIGINS", "http://localhost
 app.add_middleware(CORSMiddleware, allow_origins=_origins, allow_credentials=False,
                    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"], allow_headers=["Authorization", "Content-Type"])
 apply_security_stack(app)
+
+
+@app.exception_handler(RedisConnectionError)
+async def redis_connection_error_handler(request: Request, exc: RedisConnectionError):
+    return JSONResponse(
+        status_code=503,
+        content={"error": "SERVICE_UNAVAILABLE", "detail": "Rate limiting service unavailable (fail closed)"},
+        headers={"Retry-After": "30"},
+    )
 
 init_db()
 audit_ledger = PersistentAuditLedger()
