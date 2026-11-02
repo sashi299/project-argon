@@ -239,3 +239,25 @@ def test_is_gvisor_runtime_registered_async_non_blocking():
     res = asyncio.run(is_gvisor_runtime_registered_async(docker_bin=None, force_refresh=True))
     assert res is False
 
+
+def test_get_sandbox_backend_never_invokes_blocking_subprocess_on_request(monkeypatch):
+    import sandbox_backends
+    sandbox_backends._GVISOR_CACHE.update({"checked_at": time.time(), "available": False})
+
+    def fail_on_subprocess_run(*args, **kwargs):
+        raise AssertionError("Blocking subprocess.run must never be called on request path!")
+
+    monkeypatch.setattr("subprocess.run", fail_on_subprocess_run)
+
+    # 1. When SANDBOX_BACKEND is set (e.g. "docker")
+    monkeypatch.setenv("SANDBOX_BACKEND", "docker")
+    backend = sandbox_backends.get_sandbox_backend()
+    assert isinstance(backend, sandbox_backends.DockerBackend)
+
+    # 2. When in production and resolving default without explicit SANDBOX_BACKEND
+    monkeypatch.delenv("SANDBOX_BACKEND", raising=False)
+    monkeypatch.setattr(config, "IS_DEV", False)
+    backend_default = sandbox_backends.get_sandbox_backend()
+    assert isinstance(backend_default, sandbox_backends.DockerBackend)
+
+

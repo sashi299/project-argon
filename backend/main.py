@@ -19,7 +19,7 @@ from models import (
 from security_policy import evaluate_query_policy, policy_row_to_dict, validate_allowlist_entry
 from agent_orchestrator import PlannerReaderOrchestrator, ToolCallRejected
 from sandbox_bridge import execute_cdr_worker, terminate_task, rotate_tor_circuits
-from sandbox_backends import get_sandbox_backend
+from sandbox_backends import get_sandbox_backend, init_sandbox_backends
 from crawler_service import DarkWebCrawlerService
 from search_index import get_search_index
 from security_middleware import apply_security_stack, ActionLimiter
@@ -82,6 +82,7 @@ async def decryption_failure_handler(request: Request, exc: InvalidToken):
     )
 
 init_db()
+init_sandbox_backends()
 audit_ledger = PersistentAuditLedger()
 orchestrator = PlannerReaderOrchestrator()
 crawler_service = DarkWebCrawlerService()

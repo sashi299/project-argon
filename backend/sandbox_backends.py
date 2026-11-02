@@ -29,7 +29,24 @@ _LOCAL_PROCS: Dict[str, asyncio.subprocess.Process] = {}
 _DOCKER_CONTAINERS: Dict[str, str] = {}
 
 _GVISOR_CACHE: Dict[str, Any] = {"checked_at": 0.0, "available": False}
-_GVISOR_CACHE_TTL = 30.0  # seconds
+_GVISOR_CACHE_TTL = float(os.getenv("ARGON_GVISOR_CACHE_TTL_SEC", "3600.0"))  # Default 1 hr, cached at boot
+
+
+def init_sandbox_backends() -> None:
+    """Pre-probe Docker daemon and gVisor runtime at boot to warm cache and avoid blocking request paths."""
+    docker_bin = shutil.which("docker")
+    if not docker_bin:
+        _GVISOR_CACHE.update({"checked_at": time.time(), "available": False})
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+
+    if loop and loop.is_running():
+        asyncio.create_task(is_gvisor_runtime_registered_async(docker_bin))
+    else:
+        is_gvisor_runtime_registered(docker_bin)
 
 _SAFE_ENV_KEYS = ("PATH", "SYSTEMROOT", "HOME", "TMP", "TEMP", "TOR_SOCKS_PROXY", "ARGON_ALLOW_FIXTURES",
                   "ARGON_LAB_SIMULATION", "ARGON_HASHLIST_PATH", "PLAYWRIGHT_BROWSERS_PATH", "LANG")
@@ -237,13 +254,21 @@ class FirecrackerBackend(SandboxBackend):
 def get_sandbox_backend() -> SandboxBackend:
     """SANDBOX_BACKEND = local | docker | gvisor | firecracker.
     Production rules:
+      - Explicit SANDBOX_BACKEND takes precedence without probing Docker.
       - Default is gvisor if runsc is registered in Docker daemon, else docker. Never local.
       - SANDBOX_BACKEND=local is refused in production unless ARGON_ALLOW_LOCAL_SANDBOX=1.
     Dev/test rules:
       - Default is local.
     """
-    default = "local" if config.IS_DEV else ("gvisor" if is_gvisor_runtime_registered() else "docker")
-    backend_type = os.getenv("SANDBOX_BACKEND", default).lower().strip()
+    backend_env = os.getenv("SANDBOX_BACKEND", "").lower().strip()
+    if backend_env:
+        backend_type = backend_env
+    else:
+        if config.IS_DEV:
+            backend_type = "local"
+        else:
+            backend_type = "gvisor" if is_gvisor_runtime_registered() else "docker"
+
     if backend_type == "gvisor":
         return GVisorBackend()
     if backend_type == "docker":
