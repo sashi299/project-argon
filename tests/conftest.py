@@ -50,6 +50,7 @@ def pytest_addoption(parser):
 def pytest_configure(config):
     config.addinivalue_line("markers", "tor: mark test as requiring a running Tor daemon/proxy")
     config.addinivalue_line("markers", "docker: mark test as requiring a running Docker daemon")
+    config.addinivalue_line("markers", "redis: mark test as requiring a running Redis instance")
     pg_url = config.getoption("--postgres")
     if pg_url:
         os.environ["DATABASE_URL"] = pg_url

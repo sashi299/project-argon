@@ -92,7 +92,9 @@ interface ComplianceState {
   legal_frameworks_reviewed: string[];
 }
 
-const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API = (process.env.NEXT_PUBLIC_API_URL !== undefined
+  ? process.env.NEXT_PUBLIC_API_URL
+  : "http://localhost:8000").replace(/\/v1\/?$/, "");
 
 export default function ArgonUnifiedWorkstation() {
   // Navigation View: "SEARCH" | "BROWSER" | "ALERTS" | "ADMIN"

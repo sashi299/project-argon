@@ -6,8 +6,11 @@ name: argon-prod
 networks:
   argon-public:
     name: argon-public
-  argon-internal:
-    name: argon-internal
+  argon-backend-net:
+    name: argon-backend-net
+    internal: true
+  argon-sandbox-net:
+    name: argon-sandbox-net
     internal: true
   argon-egress:
     name: argon-egress
@@ -57,7 +60,7 @@ services:
       ARGON_AUDIT_KEY: ${ARGON_AUDIT_KEY:?set in .env}
       ARGON_CORS_ORIGINS: ${ARGON_CORS_ORIGINS:?set in .env}
       DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-argon}:${POSTGRES_PASSWORD}@argon-db:5432/${POSTGRES_DB:-argon_osint}
-      REDIS_URL: redis://argon-redis:6379/0
+      REDIS_URL: redis://:${REDIS_PASSWORD:?set in .env}@argon-redis:6379/0
       TOR_SOCKS_PROXY: socks5://tor-proxy:9050
       TOR_CONTROL_PASSWORD: ${TOR_CONTROL_PASSWORD}
       SANDBOX_BACKEND: ${SANDBOX_BACKEND:-docker}
@@ -66,7 +69,7 @@ services:
       ARGON_SEED_DEMO: "0"
     networks:
       - argon-public
-      - argon-internal
+      - argon-backend-net
     depends_on:
       argon-db:
         condition: service_healthy
@@ -87,7 +90,7 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: production
-      NEXT_PUBLIC_API_URL: /v1
+      NEXT_PUBLIC_API_URL: ""
     networks:
       - argon-public
     healthcheck:
@@ -108,7 +111,7 @@ services:
     volumes:
       - argon-db-data:/var/lib/postgresql/data
     networks:
-      - argon-internal
+      - argon-backend-net
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-argon} -d $${POSTGRES_DB:-argon_osint}"]
       interval: 5s
@@ -119,13 +122,13 @@ services:
     image: redis:7-alpine
     container_name: argon-redis
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set in .env}", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
     volumes:
       - argon-redis-data:/data
     networks:
-      - argon-internal
+      - argon-backend-net
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping"]
       interval: 5s
       timeout: 3s
       retries: 5
@@ -137,7 +140,8 @@ services:
     environment:
       TOR_CONTROL_PASSWORD: ${TOR_CONTROL_PASSWORD:?set in .env}
     networks:
-      - argon-internal
+      - argon-backend-net
+      - argon-sandbox-net
       - argon-egress
     ports:
       - "127.0.0.1:9051:9051"

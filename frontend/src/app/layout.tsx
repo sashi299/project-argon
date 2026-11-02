@@ -1,5 +1,6 @@
 import "./globals.css";
 import React from "react";
+import { headers } from "next/headers";
 
 export const metadata = {
   title: "ARGON // OSINT Isolation Workstation v3.0",
@@ -11,9 +12,10 @@ export default function RootLayout({
 }: {
   children: React.ReactNode;
 }) {
+  const nonce = headers().get("x-nonce") ?? undefined;
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body data-nonce={nonce}>{children}</body>
     </html>
   );
 }

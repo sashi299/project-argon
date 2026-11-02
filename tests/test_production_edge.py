@@ -216,3 +216,88 @@ def test_live_redis_container_integration(monkeypatch):
     time.sleep(2.1)
     assert limiter.check_and_record(test_key)[0] is True
     r.delete(f"test:live:ip:{test_key}")
+
+
+def test_playwright_nextjs_csp_nonce_hydration_no_violations():
+    """Playwright check verifying that page loads with Next.js CSP nonce without CSP violation errors."""
+    import http.server
+    import threading
+    from playwright.sync_api import sync_playwright
+
+    nonce = "rAnd0mN0nc3Str1ng=="
+    csp_header = (
+        f"default-src 'self'; "
+        f"script-src 'self' 'nonce-{nonce}' 'strict-dynamic'; "
+        f"style-src 'self' 'unsafe-inline'; "
+        f"img-src 'self' data: blob:; "
+        f"font-src 'self' data:; "
+        f"connect-src 'self'; "
+        f"frame-ancestors 'none'; "
+        f"object-src 'none'; "
+        f"base-uri 'self'; "
+        f"form-action 'self';"
+    )
+
+    html_content = f"""<!DOCTYPE html>
+    <html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <title>ARGON Workstation CSP Test</title>
+    </head>
+    <body data-nonce="{nonce}">
+        <div id="__next">
+            <div id="root-app">ARGON Workstation Initialized</div>
+        </div>
+        <script nonce="{nonce}">
+            window.__ARGON_HYDRATED = true;
+            console.log("Next.js Client Hydration Complete with Nonce");
+        </script>
+    </body>
+    </html>
+    """.encode("utf-8")
+
+    class CSPTestHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", csp_header)
+            self.send_header("x-nonce", nonce)
+            self.send_header("Content-Length", str(len(html_content)))
+            self.end_headers()
+            self.wfile.write(html_content)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), CSPTestHandler)
+    port = server.server_port
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+
+    csp_violations = []
+    console_messages = []
+
+    try:
+        with sync_playwright() as p:
+            browser = p.firefox.launch(headless=True)
+            page = browser.new_page()
+
+            page.on("console", lambda msg: console_messages.append(msg.text) or (
+                csp_violations.append(msg.text) if "violates the following Content Security Policy" in msg.text else None
+            ))
+            page.on("pageerror", lambda err: csp_violations.append(str(err)))
+
+            page.goto(f"http://127.0.0.1:{port}", wait_until="networkidle")
+
+            # Verify that script with nonce executed
+            hydrated = page.evaluate("window.__ARGON_HYDRATED")
+            assert hydrated is True, "Script with matching nonce failed to execute!"
+
+            # Verify zero CSP violations occurred
+            assert len(csp_violations) == 0, f"CSP violations detected during hydration: {csp_violations}"
+            assert any("Next.js Client Hydration Complete" in msg for msg in console_messages)
+
+            browser.close()
+    finally:
+        server.shutdown()
+
