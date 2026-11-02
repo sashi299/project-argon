@@ -147,8 +147,12 @@ def test_rfc3161_tsa_client_and_fallback(monkeypatch):
     tsa_client = TimestampAuthorityClient()
     token, ts_type = tsa_client.request_timestamp(sha)
     assert ts_type == "LOCAL_HMAC"
+    ok, status = tsa_client.verify_timestamp_detailed(sha, token, ts_type)
+    assert ok is True and status == "LOCAL_HMAC_VERIFIED"
     assert tsa_client.verify_timestamp(sha, token, ts_type) is True
     # Tampered sha fails verification
+    ok, status = tsa_client.verify_timestamp_detailed("0" * 64, token, ts_type)
+    assert ok is False and status == "INVALID"
     assert tsa_client.verify_timestamp("0" * 64, token, ts_type) is False
 
     # Case 2: Configured TSA with real ASN.1 DER token verification
@@ -165,9 +169,14 @@ def test_rfc3161_tsa_client_and_fallback(monkeypatch):
     })
     token_rfc = base64.b64encode(tst_info.dump()).decode("ascii")
 
-    # Honest reporting: imprint matches but CA bundle unverified -> IMPRINT_ONLY_UNVERIFIED_SIGNATURE
-    assert tsa_client.verify_timestamp(sha, token_rfc, "RFC_3161") == "IMPRINT_ONLY_UNVERIFIED_SIGNATURE"
+    # Honest reporting: imprint matches but CA bundle unverified -> timestamp_valid is False,
+    # and timestamp_verification is IMPRINT_ONLY_UNVERIFIED_SIGNATURE
+    ok, status = tsa_client.verify_timestamp_detailed(sha, token_rfc, "RFC_3161")
+    assert ok is False and status == "IMPRINT_ONLY_UNVERIFIED_SIGNATURE"
+    assert tsa_client.verify_timestamp(sha, token_rfc, "RFC_3161") is False
     # Tampered sha fails
+    ok, status = tsa_client.verify_timestamp_detailed("0" * 64, token_rfc, "RFC_3161")
+    assert ok is False and status == "INVALID"
     assert tsa_client.verify_timestamp("0" * 64, token_rfc, "RFC_3161") is False
 
     # Also test with signed_data ContentInfo wrapper
@@ -187,7 +196,11 @@ def test_rfc3161_tsa_client_and_fallback(monkeypatch):
         }),
     })
     b64_content_info = base64.b64encode(signed_resp["time_stamp_token"].dump()).decode("ascii")
-    assert tsa_client.verify_timestamp(sha, b64_content_info, "RFC_3161") == "IMPRINT_ONLY_UNVERIFIED_SIGNATURE"
+    ok, status = tsa_client.verify_timestamp_detailed(sha, b64_content_info, "RFC_3161")
+    assert ok is False and status == "IMPRINT_ONLY_UNVERIFIED_SIGNATURE"
+    assert tsa_client.verify_timestamp(sha, b64_content_info, "RFC_3161") is False
+    ok, status = tsa_client.verify_timestamp_detailed("0" * 64, b64_content_info, "RFC_3161")
+    assert ok is False and status == "INVALID"
     assert tsa_client.verify_timestamp("0" * 64, b64_content_info, "RFC_3161") is False
 
     # Case 3: Async request execution with mocked TSA endpoint
@@ -206,7 +219,9 @@ def test_rfc3161_tsa_client_and_fallback(monkeypatch):
     monkeypatch.setattr("httpx.AsyncClient.post", mock_async_post)
     token_out, type_out = client_with_tsa.request_timestamp(sha)
     assert type_out == "RFC_3161"
-    assert client_with_tsa.verify_timestamp(sha, token_out, type_out) == "IMPRINT_ONLY_UNVERIFIED_SIGNATURE"
+    ok, status = client_with_tsa.verify_timestamp_detailed(sha, token_out, type_out)
+    assert ok is False and status == "IMPRINT_ONLY_UNVERIFIED_SIGNATURE"
+    assert client_with_tsa.verify_timestamp(sha, token_out, type_out) is False
 
 
 def test_audit_external_anchoring_detects_tampering(monkeypatch):
@@ -367,5 +382,72 @@ def test_crypto_uses_active_kms_key_provider(monkeypatch):
         assert config.audit_hmac_key() == mock_audit_key.encode("utf-8")
     finally:
         set_active_key_provider(None)
+
+
+def test_snapshot_evidence_honest_timestamp_verification(client, analyst_headers):
+    from asn1crypto import tsp, algos
+    from tsa import make_local_hmac_token
+    import hashlib
+
+    sha_local = hashlib.sha256(b"local_payload").hexdigest()
+    sha_rfc = hashlib.sha256(b"rfc_payload").hexdigest()
+
+    local_token = make_local_hmac_token(sha_local, "2026-11-02T12:00:00Z")
+
+    tst_info = tsp.TSTInfo({
+        "version": 1,
+        "policy": "1.2.3.4.1",
+        "message_imprint": tsp.MessageImprint({
+            "hash_algorithm": algos.DigestAlgorithm({"algorithm": "sha256"}),
+            "hashed_message": bytes.fromhex(sha_rfc),
+        }),
+        "serial_number": 9999,
+        "gen_time": "20261102120000Z",
+    })
+    rfc_token = base64.b64encode(tst_info.dump()).decode("ascii")
+
+    demo_tenant = os.getenv("ARGON_DEMO_TENANT", "ten-demo-01")
+    with SessionLocal() as db:
+        c = db.query(CaseModel).filter_by(id="CASE-TSA-01").first()
+        if not c:
+            db.add(CaseModel(id="CASE-TSA-01", tenant_id=demo_tenant, title="TSA Test Case", owner_id="usr-analyst-01"))
+            db.commit()
+
+        db.merge(SnapshotModel(
+            id="snp-tsa-local",
+            source_id="src-1",
+            case_id="CASE-TSA-01",
+            sha256=sha_local,
+            timestamp_token=local_token,
+            timestamp_type="LOCAL_HMAC",
+            sanitised_text=encrypt_field("local sanitized markdown", tenant_id=demo_tenant),
+        ))
+        db.merge(SnapshotModel(
+            id="snp-tsa-rfc",
+            source_id="src-2",
+            case_id="CASE-TSA-01",
+            sha256=sha_rfc,
+            timestamp_token=rfc_token,
+            timestamp_type="RFC_3161",
+            sanitised_text=encrypt_field("rfc sanitized markdown", tenant_id=demo_tenant),
+        ))
+        db.commit()
+
+    # 1. Fetch local snapshot
+    res_local = client.get("/v1/snapshots/snp-tsa-local", headers=analyst_headers)
+    assert res_local.status_code == 200
+    body_local = res_local.json()
+    assert body_local["timestamp_valid"] is True
+    assert body_local["timestamp_verification"] == "LOCAL_HMAC_VERIFIED"
+    assert body_local["timestamp_type"] == "LOCAL_HMAC"
+
+    # 2. Fetch RFC snapshot
+    res_rfc = client.get("/v1/snapshots/snp-tsa-rfc", headers=analyst_headers)
+    assert res_rfc.status_code == 200
+    body_rfc = res_rfc.json()
+    assert body_rfc["timestamp_valid"] is False  # Must be boolean False
+    assert body_rfc["timestamp_verification"] == "IMPRINT_ONLY_UNVERIFIED_SIGNATURE"
+    assert body_rfc["timestamp_type"] == "RFC_3161"
+
 
 

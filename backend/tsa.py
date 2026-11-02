@@ -114,26 +114,29 @@ class TimestampAuthorityClient:
         else:
             return asyncio.run(self.request_timestamp_async(digest_hex))
 
-    def verify_timestamp(self, digest_hex: str, token: Optional[str], timestamp_type: Optional[str] = None) -> Any:
+    def verify_timestamp_detailed(self, digest_hex: str, token: Optional[str], timestamp_type: Optional[str] = None) -> Tuple[bool, str]:
         """Verify the integrity of a timestamp token against a SHA-256 digest.
 
         Returns:
-            - True: for verified LOCAL_HMAC tokens.
-            - "IMPRINT_ONLY_UNVERIFIED_SIGNATURE": for RFC 3161 tokens where the message
+            (is_valid: bool, verification_status: str)
+            - (True, "LOCAL_HMAC_VERIFIED"): for verified LOCAL_HMAC tokens.
+            - (False, "IMPRINT_ONLY_UNVERIFIED_SIGNATURE"): for RFC 3161 tokens where the message
               imprint matches the payload SHA-256 digest, but CMS signature and certificate chain
               against a configured TSA CA bundle have not yet been cryptographically verified.
-            - False: if the digest does not match, the token is invalid/corrupt, or type mismatches.
+            - (False, "INVALID"): if the digest does not match, the token is invalid/corrupt, or type mismatches.
         """
         if not token:
-            return False
+            return False, "INVALID"
 
         is_local_hmac = token.startswith("local-hmac-v1:") or token.startswith("hmac:")
         if timestamp_type == "LOCAL_HMAC" or (timestamp_type != "RFC_3161" and is_local_hmac):
-            return verify_local_hmac_token(digest_hex, token)
+            if verify_local_hmac_token(digest_hex, token):
+                return True, "LOCAL_HMAC_VERIFIED"
+            return False, "INVALID"
 
         if is_local_hmac:
             # Token is local HMAC, cannot be verified as RFC 3161
-            return False
+            return False, "INVALID"
 
         try:
             der_bytes = base64.b64decode(token.encode("ascii"))
@@ -150,7 +153,7 @@ class TimestampAuthorityClient:
                     else:
                         tst_info = tsp.TSTInfo.load(encap.dump())
                 else:
-                    return False
+                    return False, "INVALID"
             except Exception:
                 # Try loading as direct TSTInfo
                 tst_info = tsp.TSTInfo.load(der_bytes)
@@ -158,11 +161,20 @@ class TimestampAuthorityClient:
             hashed_msg = tst_info["message_imprint"]["hashed_message"].native
             expected_bytes = bytes.fromhex(digest_hex)
             if hmac.compare_digest(hashed_msg, expected_bytes):
-                return "IMPRINT_ONLY_UNVERIFIED_SIGNATURE"
-            return False
+                return False, "IMPRINT_ONLY_UNVERIFIED_SIGNATURE"
+            return False, "INVALID"
         except Exception as exc:
             log.debug("RFC 3161 token validation failed: %s", exc)
-            return False
+            return False, "INVALID"
+
+    def verify_timestamp(self, digest_hex: str, token: Optional[str], timestamp_type: Optional[str] = None) -> bool:
+        """Verify the integrity of a timestamp token against a SHA-256 digest.
+
+        Returns strictly a boolean: True for cryptographically verified tokens (LOCAL_HMAC),
+        False for invalid tokens and for RFC 3161 tokens whose CMS signature is unverified.
+        """
+        is_valid, _ = self.verify_timestamp_detailed(digest_hex, token, timestamp_type)
+        return is_valid
 
 
 _DEFAULT_TSA_CLIENT: Optional[TimestampAuthorityClient] = None
@@ -185,11 +197,17 @@ def create_timestamp_token(sha256: str) -> Tuple[str, str]:
     return get_tsa_client().request_timestamp(sha256)
 
 
-def verify_timestamp_token(sha256: str, token: Optional[str], timestamp_type: Optional[str] = None) -> bool:
-    """Helper to verify a timestamp token using the default TSA client."""
+def verify_timestamp_token_detailed(sha256: str, token: Optional[str], timestamp_type: Optional[str] = None) -> Tuple[bool, str]:
+    """Helper to verify a timestamp token using the default TSA client, returning (is_valid, verification_status)."""
     if timestamp_type is None:
         if token and (token.startswith("local-hmac-v1:") or token.startswith("hmac:")):
             timestamp_type = "LOCAL_HMAC"
         else:
             timestamp_type = "RFC_3161"
-    return get_tsa_client().verify_timestamp(sha256, token, timestamp_type)
+    return get_tsa_client().verify_timestamp_detailed(sha256, token, timestamp_type)
+
+
+def verify_timestamp_token(sha256: str, token: Optional[str], timestamp_type: Optional[str] = None) -> bool:
+    """Helper to verify a timestamp token using the default TSA client, returning strictly boolean."""
+    is_valid, _ = verify_timestamp_token_detailed(sha256, token, timestamp_type)
+    return is_valid

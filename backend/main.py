@@ -30,7 +30,7 @@ from url_guard import validate_target_url, UrlRejected
 from auth_models import LoginRequest, LoginResponse, UserProfileResponse
 from auth import (verify_password, create_access_token, verify_totp, get_current_user, require_role,
                   login_throttle, client_ip, _DUMMY_HASH)
-from tsa import create_timestamp_token, verify_timestamp_token
+from tsa import create_timestamp_token, verify_timestamp_token, verify_timestamp_token_detailed
 from database import (
     init_db, SessionLocal, PersistentAuditLedger, UserModel, PolicyModel, CaseModel, QueryModel, TaskModel,
     SnapshotModel, EntityModel, SummaryModel, IncidentModel, AuditLogModel, WatchlistModel, AlertModel,
@@ -340,10 +340,12 @@ async def get_snapshot_evidence(snapshot_id: str, user=Depends(analyst_user), db
         raise HTTPException(status_code=404, detail="Forensic snapshot not found")
     ents = db.query(EntityModel).filter_by(snapshot_id=snapshot_id).all()
     audit(user, "AUDIT_EVIDENCE_ACCESS", snapshot_id)
+    is_valid, verification_status = verify_timestamp_token_detailed(snap.sha256, snap.timestamp_token, snap.timestamp_type)
     return {"snapshot_id": snap.id, "case_id": snap.case_id, "sha256": snap.sha256,
             "captured_at": snap.captured_at.isoformat() if snap.captured_at else None,
             "timestamp_token": snap.timestamp_token,
-            "timestamp_valid": verify_timestamp_token(snap.sha256, snap.timestamp_token, snap.timestamp_type),
+            "timestamp_valid": is_valid,
+            "timestamp_verification": verification_status,
             "timestamp_type": snap.timestamp_type or "LOCAL_HMAC",
             "sanitized_markdown": decrypt_field(snap.sanitised_text, tenant_id=user["tenant_id"]),
             "entities": [{"type": e.type, "value": decrypt_field(e.value_enc, tenant_id=user["tenant_id"]), "confidence": e.confidence} for e in ents]}
