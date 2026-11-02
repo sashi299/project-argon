@@ -9,6 +9,9 @@ networks:
   argon-backend-net:
     name: argon-backend-net
     internal: true
+  argon-control-net:
+    name: argon-control-net
+    internal: true
   argon-sandbox-net:
     name: argon-sandbox-net
     internal: true
@@ -62,6 +65,8 @@ services:
       DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-argon}:${POSTGRES_PASSWORD}@argon-db:5432/${POSTGRES_DB:-argon_osint}
       REDIS_URL: redis://:${REDIS_PASSWORD:?set in .env}@argon-redis:6379/0
       TOR_SOCKS_PROXY: socks5://tor-proxy:9050
+      TOR_CONTROL_HOST: tor-proxy
+      TOR_CONTROL_PORT: "9051"
       TOR_CONTROL_PASSWORD: ${TOR_CONTROL_PASSWORD}
       SANDBOX_BACKEND: ${SANDBOX_BACKEND:-docker}
       ARGON_SANDBOX_RUNNER_URL: ${ARGON_SANDBOX_RUNNER_URL:-} # Required when SANDBOX_BACKEND=docker/gvisor in prod
@@ -71,6 +76,7 @@ services:
     networks:
       - argon-public
       - argon-backend-net
+      - argon-control-net
     depends_on:
       argon-db:
         condition: service_healthy
@@ -141,11 +147,19 @@ services:
     environment:
       TOR_CONTROL_PASSWORD: ${TOR_CONTROL_PASSWORD:?set in .env}
     networks:
-      - argon-backend-net
+      - argon-control-net
       - argon-sandbox-net
       - argon-egress
-    ports:
-      - "127.0.0.1:9051:9051"
+    # ControlPort Host Publishing Limitation:
+    # Publishing 'ports: - "127.0.0.1:9051:9051"' on a container whose control interface is attached
+    # to an internal network (argon-control-net with internal: true) will not work because Docker
+    # configures iptables DROP rules on internal bridges and does not establish external routing gateways.
+    # Production Choice:
+    # We maintain strict internal: true isolation on argon-control-net without host port publishing.
+    # To issue Tor control commands or inspect circuits out-of-band, operators use:
+    #   1) 'docker exec -it argon-api ...' or 'docker exec -it argon-tor-proxy ...' directly
+    #   2) An ephemeral administrative sidecar container attached to argon-control-net.
+    # Direct host port publishing is avoided to prevent unauthenticated host processes from manipulating circuits.
     read_only: true
     tmpfs:
       - /tmp

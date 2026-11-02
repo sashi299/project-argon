@@ -8,22 +8,35 @@ Analysts investigate hidden-service targets without exposing their local network
 ## 1. Reference Topology & Network Boundaries
 
 ```
-[ Backend (Host) ] ──(Docker CLI)──> [ Disposable Sandbox Container ]
-         │                                      │ (Internal traffic only)
-         │ (127.0.0.1:9051)                     ▼
-         │                             [ argon-internal ] (internal: true)
-         │                                      │
-         ▼                                      ▼ (SOCKS 0.0.0.0:9050)
-[ tor-proxy (argon-egress + argon-internal) ] ◄─┘
-         │
-         ▼ (Egress to Tor network)
-[ Tor Relays / Rendezvous Points ]
+[ argon-api ] ──(argon-control-net: internal)──> [ tor-proxy:9051 (ControlPort) ]
+      │                                                     │
+      │ (Task Dispatch via Runner)                          │
+      ▼                                                     │
+[ Sandbox Container ] ──(argon-sandbox-net: internal)───────┤ (SOCKS 9050)
+                                                            ▼
+                                                   [ argon-egress ]
+                                                            │
+                                                            ▼ (Tor Network)
+                                             [ Relays / Hidden Services ]
 ```
 
-### Isolation Guarantees
-1. **`argon-internal`**: Flagged `internal: true` in Docker Compose. It has no default gateway or route to the internet. Containers attached here cannot route traffic directly to external IPs or public DNS servers.
-2. **`tor-proxy` as Sole Bridge**: Only `tor-proxy` bridges `argon-internal` and `argon-egress`.
-3. **ControlPort Isolation**: Tor `ControlPort` is bound to `127.0.0.1:9051` inside `tor-proxy` and mapped to `127.0.0.1:9051` on the host. Sandbox containers on `argon-internal` cannot connect to port 9051 on the proxy container.
+### Production Network Segmentation
+1. **`argon-control-net` (`internal: true`)**: Dedicated internal bridge shared strictly between `argon-api` and `tor-proxy`. Used exclusively for circuit rotation (`AUTHENTICATE` + `SIGNAL NEWNYM`). Untrusted sandbox containers are NEVER attached here.
+2. **`argon-sandbox-net` (`internal: true`)**: Dedicated internal bridge connecting disposable sandbox workers to `tor-proxy:9050` (SOCKS proxy). Contains zero routes to the database, Redis, API, or ControlPort.
+3. **`argon-egress`**: Attached strictly to `tor-proxy` for communicating with external Tor directory authorities and relays.
+4. **`argon-backend-net` (`internal: true`)**: Connects `argon-api`, `argon-db`, and `argon-redis`. Completely separated from `tor-proxy` and sandboxes.
+
+### Host Port Publishing Limitations on Internal Networks
+In Docker, configuring a bridge network with `internal: true` inserts iptables `DROP` rules preventing all ingress and egress through non-internal interfaces. Consequently, publishing ports to the host (`ports: - "127.0.0.1:9051:9051"`) on containers attached to `internal: true` networks does not establish host routing and silently fails or drops packets.
+
+**Architectural Choice**:
+Production deliberately avoids attaching `tor-proxy` or `argon-control-net` to a non-internal host-bridge:
+- Exposing `ControlPort` on host loopback violates least-privilege by allowing arbitrary unauthenticated host processes to manipulate circuits.
+- Circuit rotation is conducted container-to-container across `argon-control-net`.
+- For operator troubleshooting or out-of-band circuit debugging, operators use:
+  1. `docker exec -it argon-api python -c "from sandbox_bridge import rotate_tor_circuits; print(rotate_tor_circuits())"`
+  2. `docker exec -it argon-tor-proxy nc 127.0.0.1 9051`
+  3. An ephemeral administrative sidecar container attached to `argon-control-net`.
 
 ---
 

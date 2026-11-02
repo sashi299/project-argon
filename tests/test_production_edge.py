@@ -367,3 +367,29 @@ def test_atomic_lua_sliding_window_and_sandbox_limiter():
     assert "USER_RATE_LIMIT_EXCEEDED" in reason
 
 
+def test_tor_control_net_production_topology():
+    import yaml
+    root = Path(__file__).resolve().parent.parent
+    prod_compose = yaml.safe_load((root / "docker-compose.prod.yml").read_text())
+
+    # 1. argon-control-net must exist and be internal: true
+    assert "argon-control-net" in prod_compose["networks"]
+    assert prod_compose["networks"]["argon-control-net"]["internal"] is True
+
+    # 2. tor-proxy networks: attached to argon-control-net, argon-sandbox-net, argon-egress
+    tor_nets = prod_compose["services"]["tor-proxy"]["networks"]
+    assert "argon-control-net" in tor_nets
+    assert "argon-sandbox-net" in tor_nets
+    assert "argon-egress" in tor_nets
+    assert "argon-backend-net" not in tor_nets
+
+    # 3. tor-proxy does not expose host ports in production (avoids unrouted internal port publish)
+    assert "ports" not in prod_compose["services"]["tor-proxy"]
+
+    # 4. argon-api connects to argon-control-net
+    api_nets = prod_compose["services"]["argon-api"]["networks"]
+    assert "argon-control-net" in api_nets
+    assert "argon-backend-net" in api_nets
+
+
+
