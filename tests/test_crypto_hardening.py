@@ -6,7 +6,7 @@ import tempfile
 import pytest
 from unittest.mock import MagicMock, patch
 from pathlib import Path
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 
 import sys
 backend_dir = Path(__file__).resolve().parent.parent / "backend"
@@ -79,10 +79,11 @@ def test_multifernet_encryption_and_rotation(monkeypatch):
     assert rotated_ciphertext != ciphertext1
     assert decrypt_field(rotated_ciphertext) == original_text
 
-    # Now remove key1: rotated_ciphertext still decrypts, while unrotated ciphertext1 fails!
+    # Now remove key1: rotated_ciphertext still decrypts, while unrotated ciphertext1 fails loudly!
     monkeypatch.setenv("ARGON_DATA_KEYS", key2)
     assert decrypt_field(rotated_ciphertext) == original_text
-    assert decrypt_field(ciphertext1) == "[ENCRYPTED: DECRYPTION FAILED]"
+    with pytest.raises(InvalidToken):
+        decrypt_field(ciphertext1)
 
 
 def test_cross_tenant_hkdf_isolation(monkeypatch):
@@ -101,9 +102,9 @@ def test_cross_tenant_hkdf_isolation(monkeypatch):
     decrypted_a = decrypt_field(ciphertext_a, tenant_id=tenant_a)
     assert decrypted_a == secret_text
 
-    # Tenant B CANNOT decrypt Tenant A's data (cross-tenant isolation)
-    decrypted_b = decrypt_field(ciphertext_a, tenant_id=tenant_b)
-    assert decrypted_b == "[ENCRYPTED: DECRYPTION FAILED]"
+    # Tenant B CANNOT decrypt Tenant A's data (cross-tenant isolation - fails loudly)
+    with pytest.raises(InvalidToken):
+        decrypt_field(ciphertext_a, tenant_id=tenant_b)
 
 
 def test_kms_abstraction_providers(monkeypatch):

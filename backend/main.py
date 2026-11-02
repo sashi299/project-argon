@@ -389,7 +389,7 @@ async def export_case_report(case_id: str, format: Literal["stix"] = "stix", use
     refs: list[str] = []
     for snap in case.snapshots:
         for ent in snap.entities:
-            value = decrypt_field(ent.value_enc) or ""
+            value = decrypt_field(ent.value_enc, tenant_id=case.tenant_id) or ""
             if ent.type == "cve":
                 obj = {"type": "vulnerability", "spec_version": "2.1", "id": f"vulnerability--{uuid.uuid4()}", "created": now, "modified": now,
                        "created_by_ref": identity_id, "name": value, "external_references": [{"source_name": "cve", "external_id": value}]}

@@ -85,7 +85,15 @@ def test_stix_export_is_structurally_valid(client, analyst_headers):
         assert o["spec_version"] == "2.1" and o["created"].endswith("Z") and o["modified"].endswith("Z")
         if o["type"] == "indicator":
             assert o["pattern"].startswith("[") and o["pattern_type"] == "stix" and o["valid_from"].endswith("Z")
+            assert "ENCRYPTED" not in o["pattern"]
+            assert "enc:v1:" not in o["pattern"]
+            assert "ENCRYPTED" not in o["name"]
+            assert "enc:v1:" not in o["name"]
     assert any("file:hashes.'SHA-256'" in o.get("pattern", "") for o in b["objects"])
+    # Check that real indicators are present in patterns without ciphertext remnants
+    patterns = [o.get("pattern", "") for o in b["objects"] if o["type"] == "indicator"]
+    assert len(patterns) > 0
+    assert not any("ENCRYPTED" in p for p in patterns)
 
 
 def test_evidence_timestamp_token_and_encryption_at_rest(client, analyst_headers):
