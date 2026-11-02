@@ -21,15 +21,15 @@ Legend: **REAL** implemented and covered by tests | **LAB** works only in dev/te
 | Planner/Reader split, tool allowlist, output validation | REAL | default reader is deterministic (no LLM) |
 | Optional local LLM reader (Ollama) | PARTIAL | validated and tested with stubbed LLM; no real-model evaluation yet |
 | Multilingual (EN/HI/TE) | PARTIAL | labels localised, excerpts **not translated** |
-| Audit ledger: hash chain, append-only triggers, unique prev-hash, signed checkpoints | REAL | external audit anchoring (LocalDirectoryAnchorStore, S3ObjectLockAnchorStore) verified with verify_integrity(external=True) |
-| Field encryption at rest (Fernet) | REAL | MultiFernet rotation (ARGON_DATA_KEYS), HKDF-SHA256 per-tenant key derivation, KMS abstraction, manage.py rotate-data-key |
-| Evidence timestamp | REAL | RFC 3161 TimestampAuthority client (asn1crypto.tsp) with LOCAL_HMAC fallback; timestamp_type reported on snapshot |
+| Audit ledger: hash chain, append-only triggers, unique prev-hash, signed checkpoints | PARTIAL | Hash chain, append-only triggers, and LocalDirectoryAnchorStore verified; live S3 Object Lock bucket with WORM immutability unexercised |
+| Field encryption at rest (Fernet) | PARTIAL | MultiFernet rotation (ARGON_DATA_KEYS), HKDF-SHA256 per-tenant key derivation, KMS abstraction, manage.py rotate-data-key; live AWS KMS and Vault unexercised |
+| Evidence timestamp | PARTIAL | RFC 3161 async client with message imprint validation and LOCAL_HMAC fallback; CMS signature and certificate chain verification against trusted TSA CA bundle unverified (reported as IMPRINT_ONLY_UNVERIFIED_SIGNATURE) |
 | STIX 2.1 export | REAL | structurally valid; wallets/handles use a custom `x-argon-indicator` |
 | Session Burn | REAL | kills sandboxes; Tor NEWNYM only if control port configured, response reports the truth |
 | Retention purge | PARTIAL | admin-triggered, no scheduler |
 | Compliance report | REAL | derived from system state; legal status = PENDING_COUNSEL_REVIEW |
-| Rate limiting | REAL | Redis sliding-window for global per-IP, login throttle per (email, IP), and sandbox launch per user/tenant; in-process fallback only in dev; fail closed in prod |
-| Edge Reverse Proxy (TLS 1.3, HSTS, Caddy/Nginx, CSP) | REAL | `deploy/` configurations, Next.js strict CSP headers, fail-closed production CORS checks |
+| Rate limiting | PARTIAL | Redis sliding-window with atomic Lua scripts for global IP, login throttle, and user/tenant sandbox quotas; unverified on multi-node Redis clusters |
+| Edge Reverse Proxy (TLS 1.3, HSTS, Caddy/Nginx, CSP) | PARTIAL | Caddy/Nginx configs, Next.js CSP nonce middleware, Playwright hydration verified; unverified on public IP with live CA certs |
 | Postgres | PARTIAL | Alembic migrations (initial + hardening), TIMESTAMPTZ, String bounds, least-privilege role argon_app, append-only triggers, and 8-worker MP concurrency tests implemented; requires running Postgres host/container for live execution |
 | Legal review, pen-test, SSO, billing | NOT DONE | roadmap |
 
@@ -53,5 +53,26 @@ Legend: **REAL** implemented and covered by tests | **LAB** works only in dev/te
   - MicroVM execution with Firecracker (requires Linux KVM `/dev/kvm`, which is not available on this bare-metal Windows host).
   - Live execution against running Redis container (requires running Docker engine / Redis daemon; test marked `@pytest.mark.redis` skips safely when offline).
   - Live execution against `docker compose up argon-db`, running `tor-proxy`, and live `.onion` rendezvous could not be exercised because Docker and Tor daemons were unavailable on this machine.
+
+## Known Issues & Roadmap Gaps
+
+1. **RFC 3161 CMS Signature & Certificate Chain Verification**:
+   While `tsa.py` and the API validate that the ASN.1 `TSTInfo` message imprint matches the SHA-256 digest of the forensic evidence, full CMS cryptographic signature verification (authenticating the TSA signing certificate and validating the chain of trust to a root CA via OpenSSL or `rfc3161ng`) is not yet wired. RFC 3161 evidence tokens are honestly reported as `IMPRINT_ONLY_UNVERIFIED_SIGNATURE` in the API and UI until a trusted TSA CA bundle validator is configured.
+
+2. **System Key Domain Scoping for Crawler Data**:
+   Crawler catalogue entries and shared entities are encrypted under `SYSTEM_TENANT_ID`. Decryption and key rotation via `manage.py rotate-data-key` must maintain explicit `SYSTEM_TENANT_ID` mapping; cross-tenant decryption of system data is rejected.
+
+3. **External KMS Providers in Production**:
+   `AwsKmsKeyProvider` and `HashiCorpVaultKeyProvider` require live external service endpoints and AWS/Vault IAM credentials; they fail closed with `KmsConfigurationError` when unconfigured.
+
+4. **Hardware MicroVMs (Firecracker) & gVisor Runtime**:
+   Firecracker microVM isolation requires a Linux KVM host (`/dev/kvm`). On Windows hosts without KVM or Docker, the system falls back to `LocalPlaywrightBackend` in dev/lab mode only (strictly guarded by `ARGON_ALLOW_LOCAL_SANDBOX=1`).
+
+5. **Distributed Redis & Clustering**:
+   Redis rate limiters use atomic Lua scripts on single-key and multi-key sorted sets. On Redis Cluster configurations, multi-key scripts require Redis hash tags (e.g. `{tenant_id}`) to ensure co-location on the same hash slot.
+
+6. **Edge TLS & Public DNS**:
+   Caddy and Nginx configurations require public DNS and port 80/443 reachability to issue ACME certificates. In dev/test environments, mock TLS or HTTP is used.
+
 
 
