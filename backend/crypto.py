@@ -22,13 +22,9 @@ TENANT_SALT = b"argon-tenant-data-key-v1"
 
 
 def _get_raw_keys() -> List[str]:
-    """Retrieve raw Fernet data keys from environment or KMS."""
-    # Check ARGON_DATA_KEYS first (comma list), then ARGON_DATA_KEY
-    val = os.getenv("ARGON_DATA_KEYS", "").strip() or os.getenv("ARGON_DATA_KEY", "").strip()
-    if not val:
-        return []
-    keys = [k.strip() for k in val.split(",") if k.strip()]
-    return keys
+    """Retrieve raw Fernet data keys from active KMS provider."""
+    from kms import get_key_provider
+    return get_key_provider().get_data_keys()
 
 
 def derive_tenant_key(master_key_str: str, tenant_id: str) -> str:

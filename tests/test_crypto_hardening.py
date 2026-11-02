@@ -352,3 +352,20 @@ def test_compliance_report_reflects_active_crypto_providers(client, admin_header
     assert "RFC_3161" in data2["evidence_management"]["timestamp_type"]
     assert "https://tsa.cert.gov/timestamp" in data2["evidence_management"]["timestamp_type"]
 
+
+def test_crypto_uses_active_kms_key_provider(monkeypatch):
+    from kms import MockKeyProvider, set_active_key_provider
+    mock_data_key = Fernet.generate_key().decode()
+    mock_audit_key = "x" * 32
+    mock_p = MockKeyProvider(data_keys=[mock_data_key], audit_key=mock_audit_key)
+    set_active_key_provider(mock_p)
+    try:
+        monkeypatch.delenv("ARGON_DATA_KEYS", raising=False)
+        monkeypatch.delenv("ARGON_DATA_KEY", raising=False)
+        ct = encrypt_field("classified_intel_via_kms")
+        assert decrypt_field(ct) == "classified_intel_via_kms"
+        assert config.audit_hmac_key() == mock_audit_key.encode("utf-8")
+    finally:
+        set_active_key_provider(None)
+
+

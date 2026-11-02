@@ -34,7 +34,11 @@ def jwt_secret() -> str:
 
 def audit_hmac_key() -> bytes:
     """Key used to sign audit checkpoints and evidence timestamp tokens."""
-    val = os.getenv("ARGON_AUDIT_KEY", "")
+    try:
+        from kms import get_key_provider
+        val = get_key_provider().get_audit_key()
+    except Exception:
+        val = os.getenv("ARGON_AUDIT_KEY", "")
     if val:
         if len(val) < 32:
             raise RuntimeError("ARGON_AUDIT_KEY must be at least 32 characters")
