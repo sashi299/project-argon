@@ -50,7 +50,7 @@ class MediaCDRProcessor:
                 # Normalize orientation and strip EXIF
                 try:
                     img = ImageOps.exif_transpose(img)
-                except Exception:
+                except (ValueError, SyntaxError, TypeError, OSError):
                     pass
 
                 # Clamping dimension

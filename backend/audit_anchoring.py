@@ -63,8 +63,8 @@ class LocalDirectoryAnchorStore(AuditAnchorStore):
                 if line:
                     try:
                         checkpoints.append(json.loads(line))
-                    except Exception:
-                        pass
+                    except (json.JSONDecodeError, ValueError):
+                        continue
         return checkpoints
 
     def store_name(self) -> str:

@@ -356,7 +356,8 @@ class PersistentAuditLedger:
                                 "object": str(obj_ref)[:256], "hash_prev": prev_hash, "hash_this": hash_this, "ts": ts}
                 except IntegrityError as exc:   # another process appended concurrently -> retry on the new tail
                     last_exc = exc
-            time.sleep(random.uniform(0.01, 0.05))
+            # Non-cryptographic jitter for database retry backoff
+            time.sleep(random.uniform(0.01, 0.05))  # nosec B311
         raise RuntimeError(f"audit append failed after retries: {last_exc}")
 
     @staticmethod

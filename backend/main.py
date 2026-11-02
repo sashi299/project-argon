@@ -74,7 +74,7 @@ async def decryption_failure_handler(request: Request, exc: InvalidToken):
             payload = verify_token(token)
             tenant_id = payload.get("tenant_id") or SYSTEM_TENANT_ID
             actor = payload.get("email") or payload.get("user_id") or "authenticated_user"
-        except Exception:
+        except Exception:  # nosec B110
             pass
 
     audit_ledger.append(tenant_id, actor, "AUDIT_DECRYPTION_FAILURE", f"Decryption failed for {request.url.path} (request_id={req_id})")
@@ -220,7 +220,7 @@ async def login_user(req: LoginRequest, request: Request, db=Depends(get_db)):
     login_throttle.reset(key)
     token = create_access_token(user.id, user.role, user.tenant_id)
     audit_ledger.append(user.tenant_id, email, "AUTH_LOGIN_SUCCESS", f"role={user.role}")
-    return LoginResponse(access_token=token, token_type="bearer", role=user.role, tenant_id=user.tenant_id, email=user.email, mfa_enforced=bool(user.mfa_status))
+    return LoginResponse(access_token=token, token_type="bearer", role=user.role, tenant_id=user.tenant_id, email=user.email, mfa_enforced=bool(user.mfa_status))  # nosec B106
 
 
 @app.get("/v1/auth/me", response_model=UserProfileResponse)

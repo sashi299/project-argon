@@ -110,7 +110,7 @@ def _parse_worker_output(stdout: bytes, stderr: bytes, task_id: str) -> Dict[str
         if line.startswith("{") and line.endswith("}"):
             try:
                 return json.loads(line)
-            except Exception:
+            except (json.JSONDecodeError, ValueError):
                 continue
     return {"task_id": task_id, "status": "FAILED", "error": "Sandbox returned non-JSON output"}
 
@@ -172,7 +172,8 @@ class DockerBackend(SandboxBackend):
         cmd.extend([
             "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges:true",
             "--network", network, "--pids-limit", "256", "--memory", "1g", "--cpus", "1.0",
-            "--tmpfs", "/tmp:size=128m,mode=1777",
+            # Ephemeral container-internal tmpfs mounts (not host /tmp)
+            "--tmpfs", "/tmp:size=128m,mode=1777",  # nosec B108
             "--tmpfs", "/home/argonuser:size=64m,uid=1001,gid=1001,mode=0700",
             "-e", f"TOR_SOCKS_PROXY={os.getenv('TOR_SOCKS_PROXY', 'socks5://tor-proxy:9050')}",
         ])
