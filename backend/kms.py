@@ -7,6 +7,7 @@ Provides an extensible KeyProvider interface for managing encryption keys across
 - MockKeyProvider: test mock provider
 """
 import os
+import time
 import logging
 from abc import ABC, abstractmethod
 from typing import List, Optional
@@ -166,15 +167,64 @@ class HashiCorpVaultKeyProvider(KeyProvider):
         return "HashiCorpVaultKeyProvider"
 
 
-_ACTIVE_PROVIDER: Optional[KeyProvider] = None
+class CachedKeyProvider(KeyProvider):
+    """In-memory caching wrapper for KeyProvider with configurable TTL and failure refresh."""
+
+    def __init__(self, inner: KeyProvider, ttl_seconds: Optional[int] = None):
+        self.inner = inner
+        self.ttl = ttl_seconds if ttl_seconds is not None else int(os.getenv("ARGON_KMS_CACHE_TTL_SEC", "300"))
+        self._cached_data_keys: Optional[List[str]] = None
+        self._data_keys_expiry: float = 0.0
+        self._cached_audit_key: Optional[str] = None
+        self._audit_key_expiry: float = 0.0
+        self._last_env_data: Optional[str] = None
+        self._last_env_audit: Optional[str] = None
+
+    def get_data_keys(self, force_refresh: bool = False) -> List[str]:
+        now = time.monotonic()
+        if isinstance(self.inner, EnvKeyProvider):
+            env_val = os.getenv("ARGON_DATA_KEYS", "").strip() or os.getenv("ARGON_DATA_KEY", "").strip()
+            if self._last_env_data != env_val:
+                self._last_env_data = env_val
+                force_refresh = True
+
+        if not force_refresh and self._cached_data_keys is not None and now < self._data_keys_expiry:
+            return list(self._cached_data_keys)
+        keys = self.inner.get_data_keys()
+        self._cached_data_keys = list(keys)
+        self._data_keys_expiry = now + self.ttl
+        return list(self._cached_data_keys)
+
+    def get_audit_key(self, force_refresh: bool = False) -> str:
+        now = time.monotonic()
+        if isinstance(self.inner, EnvKeyProvider):
+            env_val = os.getenv("ARGON_AUDIT_KEY", "").strip()
+            if self._last_env_audit != env_val:
+                self._last_env_audit = env_val
+                force_refresh = True
+
+        if not force_refresh and self._cached_audit_key is not None and now < self._audit_key_expiry:
+            return self._cached_audit_key
+        key = self.inner.get_audit_key()
+        self._cached_audit_key = key
+        self._audit_key_expiry = now + self.ttl
+        return self._cached_audit_key
+
+    def refresh(self):
+        """Invalidate in-memory cache forcing a fresh retrieval on next access."""
+        self._cached_data_keys = None
+        self._data_keys_expiry = 0.0
+        self._cached_audit_key = None
+        self._audit_key_expiry = 0.0
+
+    def provider_name(self) -> str:
+        return self.inner.provider_name()
 
 
-def get_key_provider() -> KeyProvider:
-    """Factory retrieving the configured active KeyProvider."""
-    global _ACTIVE_PROVIDER
-    if _ACTIVE_PROVIDER is not None:
-        return _ACTIVE_PROVIDER
+_ACTIVE_PROVIDER: Optional[CachedKeyProvider] = None
 
+
+def _build_raw_provider() -> KeyProvider:
     provider_type = os.getenv("ARGON_KMS_PROVIDER", "env").lower().strip()
     if provider_type == "aws-kms":
         return AwsKmsKeyProvider()
@@ -185,7 +235,30 @@ def get_key_provider() -> KeyProvider:
     return EnvKeyProvider()
 
 
-def set_active_key_provider(provider: Optional[KeyProvider]):
-    """Override the active key provider (useful for testing)."""
+def get_key_provider() -> CachedKeyProvider:
+    """Factory retrieving the configured active KeyProvider wrapped in CachedKeyProvider."""
     global _ACTIVE_PROVIDER
-    _ACTIVE_PROVIDER = provider
+    if _ACTIVE_PROVIDER is not None:
+        return _ACTIVE_PROVIDER
+    _ACTIVE_PROVIDER = CachedKeyProvider(_build_raw_provider())
+    return _ACTIVE_PROVIDER
+
+
+def set_active_key_provider(provider: Optional[KeyProvider], ttl_seconds: Optional[int] = None):
+    """Override the active key provider (wrapped in CachedKeyProvider)."""
+    global _ACTIVE_PROVIDER
+    if provider is None:
+        _ACTIVE_PROVIDER = None
+    elif isinstance(provider, CachedKeyProvider):
+        _ACTIVE_PROVIDER = provider
+    else:
+        _ACTIVE_PROVIDER = CachedKeyProvider(provider, ttl_seconds=ttl_seconds)
+
+
+def refresh_key_cache() -> bool:
+    """Invalidate active provider key cache to re-fetch on failure or rotation."""
+    provider = get_key_provider()
+    if isinstance(provider, CachedKeyProvider):
+        provider.refresh()
+        return True
+    return False

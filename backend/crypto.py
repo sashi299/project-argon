@@ -107,6 +107,15 @@ def decrypt_field(value: Optional[str], tenant_id: Optional[str] = None) -> Opti
         decrypted = f.decrypt(raw_token).decode("utf-8")
         return decrypted
     except InvalidToken:
+        # Key may have been rotated in KMS: refresh cache and retry once before raising
+        from kms import refresh_key_cache
+        if refresh_key_cache():
+            f_refreshed = get_tenant_multifernet(tenant_id) if tenant_id else get_multifernet()
+            if f_refreshed:
+                try:
+                    return f_refreshed.decrypt(raw_token).decode("utf-8")
+                except InvalidToken:
+                    pass
         raise InvalidToken("DECRYPTION FAILED: invalid token or wrong key/tenant_id")
 
 

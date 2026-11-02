@@ -450,4 +450,67 @@ def test_snapshot_evidence_honest_timestamp_verification(client, analyst_headers
     assert body_rfc["timestamp_type"] == "RFC_3161"
 
 
+def test_kms_key_caching_and_call_count():
+    from unittest.mock import MagicMock
+    from kms import MockKeyProvider, set_active_key_provider, get_key_provider
+
+    raw_key = Fernet.generate_key().decode()
+    mock_p = MockKeyProvider(data_keys=[raw_key], audit_key="x" * 32)
+    original_get_data_keys = mock_p.get_data_keys
+    mock_p.get_data_keys = MagicMock(side_effect=original_get_data_keys)
+
+    # Set active provider with 300s TTL
+    set_active_key_provider(mock_p, ttl_seconds=300)
+
+    try:
+        # Perform 100 encrypt_field calls
+        for i in range(100):
+            ct = encrypt_field(f"payload_number_{i}")
+            assert ct.startswith("enc:v1:")
+
+        # The underlying KMS provider must be called exactly once across 100 calls
+        assert mock_p.get_data_keys.call_count == 1
+
+        # Audit key caching check
+        mock_p.get_audit_key = MagicMock(side_effect=mock_p.get_audit_key)
+        for _ in range(50):
+            assert config.audit_hmac_key() == b"x" * 32
+        assert mock_p.get_audit_key.call_count == 1
+    finally:
+        set_active_key_provider(None)
+
+
+def test_kms_cache_refresh_on_decryption_failure():
+    import time
+    from kms import MockKeyProvider, set_active_key_provider, get_key_provider
+    key_a = Fernet.generate_key().decode()
+    key_b = Fernet.generate_key().decode()
+
+    # Create ciphertext under key_a
+    mock_p = MockKeyProvider(data_keys=[key_a], audit_key="x" * 32)
+    set_active_key_provider(mock_p)
+    try:
+        ct_a = encrypt_field("secret_rot_data")
+        assert ct_a.startswith("enc:v1:")
+
+        # Simulate key rotation in provider to [key_b, key_a]
+        # But artificially prime the cache with ONLY key_b
+        mock_p._data_keys = [key_b, key_a]
+        cached_prov = get_key_provider()
+        cached_prov._cached_data_keys = [key_b]
+        cached_prov._data_keys_expiry = time.time() + 9999
+
+        # Decrypting ct_a with [key_b] fails initially, which triggers failure refresh,
+        # reloading [key_b, key_a] from mock_p, and decrypting successfully!
+        plain = decrypt_field(ct_a)
+        assert plain == "secret_rot_data"
+
+        # Completely invalid token still raises InvalidToken even after refresh
+        with pytest.raises(InvalidToken):
+            decrypt_field("enc:v1:gAAAAABinvalidtokenfortestingcorruption12345==")
+    finally:
+        set_active_key_provider(None)
+
+
+
 
