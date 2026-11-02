@@ -105,15 +105,6 @@ return 0
 """
 
 
-def _should_use_lua(redis_client: Any) -> bool:
-    if not hasattr(redis_client, "eval") or not callable(getattr(redis_client, "eval")):
-        return False
-    from unittest.mock import MagicMock
-    if isinstance(redis_client, MagicMock):
-        return getattr(redis_client.eval, "return_value", None) is not None and not isinstance(redis_client.eval.return_value, MagicMock)
-    return True
-
-
 # -------------------------------------------------------------------------------------------------
 # 1. Global per-IP Sliding Window Limiter
 # -------------------------------------------------------------------------------------------------
@@ -135,29 +126,8 @@ class RedisSlidingWindowLimiter:
         unique_member = f"{now}:{time.perf_counter()}"
 
         try:
-            # Atomic Lua script execution when available
-            if _should_use_lua(self.redis):
-                try:
-                    res = self.redis.eval(SLIDING_WINDOW_LUA, 1, key, now, window_start, self.max_requests, self.window_seconds, unique_member)
-                    if isinstance(res, (list, tuple)) and len(res) >= 2:
-                        return bool(res[0]), int(res[1])
-                except Exception as eval_exc:
-                    if not hasattr(self.redis, "pipeline"):
-                        raise
-
-            with self.redis.pipeline() as pipe:
-                pipe.zremrangebyscore(key, "-inf", window_start)
-                pipe.zcard(key)
-                pipe.zadd(key, {unique_member: now})
-                pipe.expire(key, self.window_seconds * 2)
-                res = pipe.execute()
-
-            # res[1] is the count before adding unique_member
-            prior_count = res[1]
-            if prior_count >= self.max_requests:
-                # Exceeded: compute retry window
-                return False, self.window_seconds
-            return True, 0
+            res = self.redis.eval(SLIDING_WINDOW_LUA, 1, key, now, window_start, self.max_requests, self.window_seconds, unique_member)
+            return bool(res[0]), int(res[1])
         except RedisConnectionError:
             raise
         except Exception as exc:
@@ -321,45 +291,15 @@ class RedisSandboxLaunchLimiter:
         unique_member = f"{now}:{time.perf_counter()}"
 
         try:
-            # Atomic Lua script execution when available
-            if _should_use_lua(self.redis):
-                try:
-                    code = self.redis.eval(
-                        SANDBOX_LIMITER_LUA, 2, user_key, tenant_key,
-                        now, window_start, self.user_max_per_min, self.tenant_max_per_min,
-                        unique_member, 1 if tenant_id else 0
-                    )
-                    if code == 1:
-                        return False, f"USER_RATE_LIMIT_EXCEEDED: User {user_id} exceeded limit of {self.user_max_per_min}/min"
-                    if code == 2:
-                        return False, f"TENANT_RATE_LIMIT_EXCEEDED: Tenant {tenant_id} exceeded limit of {self.tenant_max_per_min}/min"
-                    return True, None
-                except Exception as eval_exc:
-                    if not hasattr(self.redis, "zremrangebyscore"):
-                        raise
-
-            # Check user budget
-            self.redis.zremrangebyscore(user_key, "-inf", window_start)
-            user_count = self.redis.zcard(user_key)
-            if user_count >= self.user_max_per_min:
+            code = self.redis.eval(
+                SANDBOX_LIMITER_LUA, 2, user_key, tenant_key,
+                now, window_start, self.user_max_per_min, self.tenant_max_per_min,
+                unique_member, 1 if tenant_id else 0
+            )
+            if code == 1:
                 return False, f"USER_RATE_LIMIT_EXCEEDED: User {user_id} exceeded limit of {self.user_max_per_min}/min"
-
-            # Check tenant budget if tenant_id is provided
-            if tenant_id:
-                self.redis.zremrangebyscore(tenant_key, "-inf", window_start)
-                tenant_count = self.redis.zcard(tenant_key)
-                if tenant_count >= self.tenant_max_per_min:
-                    return False, f"TENANT_RATE_LIMIT_EXCEEDED: Tenant {tenant_id} exceeded limit of {self.tenant_max_per_min}/min"
-
-            # Pass: record usage
-            with self.redis.pipeline() as pipe:
-                pipe.zadd(user_key, {unique_member: now})
-                pipe.expire(user_key, self.window_seconds * 2)
-                if tenant_id:
-                    pipe.zadd(tenant_key, {unique_member: now})
-                    pipe.expire(tenant_key, self.window_seconds * 2)
-                pipe.execute()
-
+            if code == 2:
+                return False, f"TENANT_RATE_LIMIT_EXCEEDED: Tenant {tenant_id} exceeded limit of {self.tenant_max_per_min}/min"
             return True, None
         except RedisConnectionError:
             raise

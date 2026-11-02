@@ -95,82 +95,75 @@ def test_production_refuses_docker_sandbox_without_runner_url(monkeypatch):
 
 
 def test_redis_sliding_window_limiter():
+    import fakeredis
     from rate_limiting import RedisSlidingWindowLimiter
 
-    mock_redis = MagicMock()
-    # Mock pipeline for sliding window
-    pipe = MagicMock()
-    mock_redis.pipeline.return_value.__enter__.return_value = pipe
-    
-    # 1st call: count is 2 (below limit 5)
-    pipe.execute.return_value = [0, 2, True, True]
-    limiter = RedisSlidingWindowLimiter(mock_redis, prefix="test:ip", max_requests=5, window_seconds=60)
+    r = fakeredis.FakeRedis()
+    limiter = RedisSlidingWindowLimiter(r, prefix="test:ip", max_requests=5, window_seconds=60)
 
-    allowed, retry = limiter.check_and_record("192.168.1.100")
-    assert allowed is True
-    assert retry == 0
+    # 1st to 5th call: allowed
+    for _ in range(5):
+        allowed, retry = limiter.check_and_record("192.168.1.100")
+        assert allowed is True
+        assert retry == 0
 
-    # 2nd call: count is 5 (at limit 5 -> blocked)
-    pipe.execute.return_value = [0, 5, True, True]
+    # 6th call: count is 5 (at limit 5 -> blocked)
     allowed, retry = limiter.check_and_record("192.168.1.100")
     assert allowed is False
     assert retry > 0
 
 
 def test_redis_login_throttle():
+    import fakeredis
     from rate_limiting import RedisLoginThrottle
 
-    mock_redis = MagicMock()
-    pipe = MagicMock()
-    mock_redis.pipeline.return_value.__enter__.return_value = pipe
-
-    throttle = RedisLoginThrottle(mock_redis)
+    r = fakeredis.FakeRedis()
+    throttle = RedisLoginThrottle(r)
 
     # 4 failures: not locked
-    mock_redis.zcard.return_value = 4
+    for _ in range(4):
+        throttle.record_failure("analyst@example.com", "10.0.0.1")
     assert throttle.is_locked("analyst@example.com", "10.0.0.1") is False
 
     # 5 failures: locked
-    mock_redis.zcard.return_value = 5
-    assert throttle.is_locked("analyst@example.com", "10.0.0.1") is True
-
-    # Record failure
     throttle.record_failure("analyst@example.com", "10.0.0.1")
-    assert pipe.zadd.called
+    assert throttle.is_locked("analyst@example.com", "10.0.0.1") is True
 
     # Reset failure
     throttle.reset("analyst@example.com", "10.0.0.1")
-    assert mock_redis.delete.called
+    assert throttle.is_locked("analyst@example.com", "10.0.0.1") is False
 
 
 def test_redis_sandbox_limiter_user_and_tenant():
+    import fakeredis
     from rate_limiting import RedisSandboxLaunchLimiter
 
-    mock_redis = MagicMock()
-    pipe = MagicMock()
-    mock_redis.pipeline.return_value.__enter__.return_value = pipe
-
+    r = fakeredis.FakeRedis()
     limiter = RedisSandboxLaunchLimiter(
-        mock_redis,
+        r,
         user_max_per_min=5,
         tenant_max_per_min=10,
     )
 
-    # Both under budget
-    mock_redis.zcard.side_effect = [2, 4]  # user count=2, tenant count=4
-    allowed, reason = limiter.allow("usr-001", "ten-001")
-    assert allowed is True
-    assert reason is None
+    # 5 launches for usr-001 under ten-001 are allowed
+    for _ in range(5):
+        allowed, reason = limiter.allow("usr-001", "ten-001")
+        assert allowed is True
+        assert reason is None
 
-    # User budget exceeded
-    mock_redis.zcard.side_effect = [5, 4]  # user count=5, tenant count=4
+    # User budget exceeded on 6th launch
     allowed, reason = limiter.allow("usr-001", "ten-001")
     assert allowed is False
     assert "USER_RATE_LIMIT_EXCEEDED" in reason
 
-    # Tenant budget exceeded (even if user is fine)
-    mock_redis.zcard.side_effect = [1, 10]  # user count=1, tenant count=10
-    allowed, reason = limiter.allow("usr-001", "ten-001")
+    # Different user usr-002 under ten-001 can launch up to tenant limit (5 more)
+    for _ in range(5):
+        allowed, reason = limiter.allow("usr-002", "ten-001")
+        assert allowed is True
+        assert reason is None
+
+    # Tenant budget exceeded on 11th launch under ten-001
+    allowed, reason = limiter.allow("usr-003", "ten-001")
     assert allowed is False
     assert "TENANT_RATE_LIMIT_EXCEEDED" in reason
 
@@ -344,6 +337,7 @@ def test_redis_failure_returns_503_in_production(client, monkeypatch):
 
 
 def test_atomic_lua_sliding_window_and_sandbox_limiter():
+    import fakeredis
     from rate_limiting import RedisSlidingWindowLimiter, RedisSandboxLaunchLimiter, SLIDING_WINDOW_LUA, SANDBOX_LIMITER_LUA
 
     # Verify Lua script definitions are valid and non-empty
@@ -355,37 +349,21 @@ def test_atomic_lua_sliding_window_and_sandbox_limiter():
     assert "user_key" in SANDBOX_LIMITER_LUA
     assert "tenant_key" in SANDBOX_LIMITER_LUA
 
-    # Mock redis with eval returning results
-    mock_redis = MagicMock()
-    # 1. Allowed call
-    mock_redis.eval.return_value = [1, 0]
-    limiter = RedisSlidingWindowLimiter(mock_redis, prefix="test:lua:ip", max_requests=10, window_seconds=60)
-    allowed, retry = limiter.check_and_record("10.0.0.1")
-    assert allowed is True
-    assert retry == 0
-    assert mock_redis.eval.called
-
-    # 2. Blocked call
-    mock_redis.eval.return_value = [0, 60]
+    r = fakeredis.FakeRedis()
+    # 1. Test real Lua execution in SlidingWindowLimiter
+    limiter = RedisSlidingWindowLimiter(r, prefix="test:lua:ip", max_requests=2, window_seconds=60)
+    assert limiter.check_and_record("10.0.0.1")[0] is True
+    assert limiter.check_and_record("10.0.0.1")[0] is True
     allowed, retry = limiter.check_and_record("10.0.0.1")
     assert allowed is False
-    assert retry == 60
+    assert retry > 0
 
-    # 3. Sandbox limiter via Lua: code 0 = ok, 1 = user exceeded, 2 = tenant exceeded
-    sb_limiter = RedisSandboxLaunchLimiter(mock_redis, user_max_per_min=5, tenant_max_per_min=10)
-    mock_redis.eval.return_value = 0
-    allowed, reason = sb_limiter.allow("usr-01", "ten-01")
-    assert allowed is True
-    assert reason is None
-
-    mock_redis.eval.return_value = 1
+    # 2. Test real Lua execution in SandboxLaunchLimiter
+    sb_limiter = RedisSandboxLaunchLimiter(r, user_max_per_min=2, tenant_max_per_min=5)
+    assert sb_limiter.allow("usr-01", "ten-01")[0] is True
+    assert sb_limiter.allow("usr-01", "ten-01")[0] is True
     allowed, reason = sb_limiter.allow("usr-01", "ten-01")
     assert allowed is False
     assert "USER_RATE_LIMIT_EXCEEDED" in reason
-
-    mock_redis.eval.return_value = 2
-    allowed, reason = sb_limiter.allow("usr-01", "ten-01")
-    assert allowed is False
-    assert "TENANT_RATE_LIMIT_EXCEEDED" in reason
 
 
