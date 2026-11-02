@@ -2,7 +2,6 @@ import os
 import sys
 from logging.config import fileConfig
 
-from sqlalchemy import engine_from_config, pool
 from alembic import context
 
 # Add backend directory to sys.path
@@ -37,7 +36,7 @@ def run_migrations_online() -> None:
     db_url = os.getenv("DATABASE_URL")
     if db_url:
         config.set_main_option("sqlalchemy.url", db_url)
-    
+
     connectable = app_engine
 
     with connectable.connect() as connection:

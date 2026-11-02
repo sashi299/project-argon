@@ -1,19 +1,18 @@
 import os
-import json
 import hmac
 import hashlib
 import secrets
 import threading
 from datetime import datetime, timezone, timedelta
-from typing import Optional, List, Dict, Any
+from typing import Optional, Any
 
 import config
 
 from sqlalchemy import (
-    create_engine, Column, String, Integer, Float, Text, Boolean, DateTime, ForeignKey, Index, text
+    create_engine, Column, String, Integer, Float, Text, Boolean, DateTime, ForeignKey, text
 )
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import declarative_base, sessionmaker, relationship
+from sqlalchemy.orm import DeclarativeBase, sessionmaker, relationship
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///argon_forensics.db")
 SYSTEM_TENANT_ID = "ten-system"          # owns the shared crawler catalog; no users log in here
@@ -24,7 +23,8 @@ connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite")
 engine = create_engine(DATABASE_URL, connect_args=connect_args, echo=False)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
-Base = declarative_base()
+class Base(DeclarativeBase):
+    pass
 
 class TenantModel(Base):
     __tablename__ = "tenants"
@@ -65,7 +65,7 @@ class CaseModel(Base):
     owner_id = Column(String(64), nullable=False)
     retention_days = Column(Integer, default=90)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
-    
+
     snapshots = relationship("SnapshotModel", back_populates="case", cascade="all, delete-orphan")
 
 class QueryModel(Base):
@@ -110,7 +110,7 @@ class SnapshotModel(Base):
     timestamp_type = Column(String(32), default="LOCAL_HMAC")
     sanitised_text = Column(Text, nullable=True)
     image_refs = Column(Text, default="[]")  # JSON list
-    
+
     case = relationship("CaseModel", back_populates="snapshots")
     entities = relationship("EntityModel", back_populates="snapshot", cascade="all, delete-orphan")
 
@@ -121,7 +121,7 @@ class EntityModel(Base):
     type = Column(String(64), nullable=False)
     value_enc = Column(Text, nullable=False)
     confidence = Column(Float, default=1.0)
-    
+
     snapshot = relationship("SnapshotModel", back_populates="entities")
 
 class SummaryModel(Base):
@@ -195,6 +195,15 @@ from tsa import (
     verify_timestamp_token,
     create_timestamp_token,
 )
+
+__all__ = [
+    "TenantModel", "UserModel", "PolicyModel", "CaseModel", "QueryModel", "TaskModel",
+    "SourceModel", "SnapshotModel", "EntityModel", "SummaryModel", "IncidentModel",
+    "AuditLogModel", "AuditCheckpointModel", "WatchlistModel", "AlertModel",
+    "PersistentAuditLedger", "SessionLocal", "engine", "init_db",
+    "SYSTEM_TENANT_ID", "CATALOG_CASE_ID", "purge_expired_cases",
+    "make_timestamp_token", "verify_timestamp_token", "create_timestamp_token",
+]
 
 
 # ----------------------------------------------------------------------------------------------
@@ -316,7 +325,8 @@ class PersistentAuditLedger:
             return last.hash_this if last else GENESIS_HASH
 
     def append(self, tenant_id: str, actor: str, action: str, obj_ref: str) -> dict:
-        import time, random
+        import time
+        import random
         last_exc = None
         for _ in range(16):
             with _ledger_lock:
@@ -410,7 +420,7 @@ def purge_expired_cases(tenant_id: str, now: datetime | None = None) -> int:
             created = case.created_at
             if created is not None and created.tzinfo is None:
                 created = created.replace(tzinfo=timezone.utc)
-            if created and case.retention_days is not None and created + timedelta(days=case.retention_days) < now:
+            if created and case.retention_days is not None and created + timedelta(days=int(case.retention_days)) < now:
                 db.delete(case)   # cascades to snapshots and entities
                 purged += 1
         db.commit()

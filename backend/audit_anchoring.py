@@ -38,7 +38,7 @@ class LocalDirectoryAnchorStore(AuditAnchorStore):
     """File-based append-only anchor store for testing and local transparent logs."""
 
     def __init__(self, anchor_dir: Optional[str] = None):
-        dir_path = anchor_dir or os.getenv("ARGON_AUDIT_ANCHOR_DIR", "audit_anchors")
+        dir_path = anchor_dir or os.getenv("ARGON_AUDIT_ANCHOR_DIR") or "audit_anchors"
         self.anchor_dir = Path(dir_path)
         self.anchor_dir.mkdir(parents=True, exist_ok=True)
         self.log_file = self.anchor_dir / "checkpoints.jsonl"
@@ -80,7 +80,7 @@ class S3ObjectLockAnchorStore(AuditAnchorStore):
 
     def _check_boto(self):
         try:
-            import boto3
+            import boto3  # noqa: F401
         except ImportError:
             raise RuntimeError("boto3 required for S3ObjectLockAnchorStore")
         if not self.bucket:

@@ -1,9 +1,12 @@
 import os
 import uuid
 import json
+import logging
 import hashlib
 from datetime import datetime, timezone
 from typing import List, Dict, Any, Optional, Literal
+
+log = logging.getLogger("argon.api")
 
 from fastapi import FastAPI, HTTPException, Depends, Query, Request
 from fastapi.responses import JSONResponse
@@ -13,7 +16,7 @@ import config
 config.validate_startup_config()          # fail closed on unsafe production configuration
 
 from models import (
-    QueryRequest, InvestigationResponse, IOCEntity, CitationRecord, CaseCreateRequest, PolicyUpdateRequest,
+    QueryRequest, InvestigationResponse, IOCEntity, CaseCreateRequest, PolicyUpdateRequest,
     SearchResultItem, BrowserRenderRequest, WatchlistCreateRequest, WatchlistResponse, AlertResponse,
 )
 from security_policy import evaluate_query_policy, policy_row_to_dict, validate_allowlist_entry
@@ -26,15 +29,15 @@ from security_middleware import apply_security_stack, ActionLimiter
 from rate_limiting import RedisConnectionError
 from compliance import generate_compliance_report
 from crypto import encrypt_field, decrypt_field, InvalidToken
-from url_guard import validate_target_url, UrlRejected
+from url_guard import validate_target_url
 from auth_models import LoginRequest, LoginResponse, UserProfileResponse
 from auth import (verify_password, create_access_token, verify_totp, get_current_user, require_role,
                   login_throttle, client_ip, _DUMMY_HASH)
-from tsa import create_timestamp_token, verify_timestamp_token, verify_timestamp_token_detailed
+from tsa import create_timestamp_token, verify_timestamp_token_detailed
 from database import (
     init_db, SessionLocal, PersistentAuditLedger, UserModel, PolicyModel, CaseModel, QueryModel, TaskModel,
     SnapshotModel, EntityModel, SummaryModel, IncidentModel, AuditLogModel, WatchlistModel, AlertModel,
-    SYSTEM_TENANT_ID, make_timestamp_token, purge_expired_cases,
+    SYSTEM_TENANT_ID, purge_expired_cases,
 )
 
 IS_DEV = config.IS_DEV
@@ -135,7 +138,11 @@ def tenant_policy(db, tenant_id: str) -> Dict[str, Any]:
     return policy_row_to_dict(db.query(PolicyModel).filter_by(tenant_id=tenant_id).first())
 
 
-def get_case_for(db, user, case_id: str, create: bool = False, title: str | None = None) -> CaseModel:
+def get_case_for(db, user, case_id: Optional[str] = None, create: bool = False, title: str | None = None) -> CaseModel:
+    if not case_id:
+        if not create:
+            raise HTTPException(status_code=404, detail="Case not found")
+        case_id = f"case-{uuid.uuid4().hex[:8]}"
     case = db.query(CaseModel).filter_by(id=case_id).first()
     if case and case.tenant_id != user["tenant_id"]:
         raise HTTPException(status_code=409, detail="CASE_ID_UNAVAILABLE")
@@ -237,12 +244,22 @@ async def search_catalogue(q: str = Query(..., min_length=1, max_length=200), us
     for item in INDEXED_DARKWEB_CORPUS:
         if item["onion_url"] in seen:
             continue
-        haystack = f"{item['title']} {item['snippet']} {item['category']} {' '.join(item['keywords'])}".lower()
+        kw = " ".join(str(k) for k in item.get("keywords", []))
+        haystack = f"{item['title']} {item['snippet']} {item['category']} {kw}".lower()
         score = sum(1 for t in terms if t in haystack)
         if score:
             seen.add(item["onion_url"])
-            scored.append((score, SearchResultItem(**{k: item[k] for k in (
-                "id", "title", "onion_url", "category", "snippet", "iocs_detected", "captured_at", "reliability_score")}, data_origin="SIMULATED_CATALOG")))
+            scored.append((score, SearchResultItem(
+                id=str(item["id"]),
+                title=str(item["title"]),
+                onion_url=str(item["onion_url"]),
+                category=str(item["category"]),
+                snippet=str(item["snippet"]),
+                iocs_detected=list(item.get("iocs_detected", [])),
+                captured_at=str(item.get("captured_at", "")),
+                reliability_score=float(item.get("reliability_score", 0.5)),
+                data_origin="SIMULATED_CATALOG",
+            )))
     scored.sort(key=lambda x: x[0], reverse=True)
     audit(user, "SEARCH_CATALOG_QUERY", f"q={q[:64]}")
     return [s[1] for s in scored]
@@ -450,7 +467,7 @@ async def export_case_report(case_id: str, request: Request, format: Literal["st
                            "confidence": int(round((ent.confidence or 0) * 100)),
                            "x_argon_snapshot_sha256": snap.sha256, "x_argon_snapshot_id": snap.id}
                 objects.append(obj)
-                refs.append(obj["id"])
+                refs.append(str(obj["id"]))
     except InvalidToken:
         req_id = request.headers.get("x-request-id") or str(uuid.uuid4())
         audit(user, "AUDIT_DECRYPTION_FAILURE", f"Case {case_id} export decryption failed (request_id={req_id})")

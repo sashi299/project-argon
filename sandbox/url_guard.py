@@ -19,10 +19,10 @@ class UrlRejected(ValueError):
         self.code = code
 
 
-def _is_global_ip(ip: ipaddress._BaseAddress) -> bool:
+def _is_global_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
-    return ip.is_global and not ip.is_multicast
+    return bool(ip.is_global and not ip.is_multicast)
 
 
 def validate_target_url(url: str, allow_fixtures: bool = False, resolve_dns: bool = False) -> tuple[str, str]:

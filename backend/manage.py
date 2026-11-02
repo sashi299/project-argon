@@ -8,7 +8,7 @@ import getpass
 import logging
 import sys
 import uuid
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 
 import pyotp
 
@@ -23,7 +23,6 @@ from database import (
     SnapshotModel,
     EntityModel,
     SummaryModel,
-    CaseModel,
     TaskModel,
     SYSTEM_TENANT_ID,
     CATALOG_CASE_ID,

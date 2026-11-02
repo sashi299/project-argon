@@ -16,7 +16,7 @@ import secrets
 import logging
 import asyncio
 import concurrent.futures
-from typing import Tuple, Optional, Any
+from typing import Tuple, Optional
 from datetime import datetime, timezone
 
 import httpx

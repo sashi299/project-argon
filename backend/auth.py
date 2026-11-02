@@ -3,11 +3,8 @@ MFA is mandatory, and tokens are re-validated against the user table on each req
 import hmac
 import hashlib
 import secrets
-import threading
-import time
-import collections
 from datetime import datetime, timezone, timedelta
-from typing import Optional, Dict, Any, Callable, List
+from typing import Optional, Dict, Any, Callable
 
 import jwt
 import pyotp
@@ -34,8 +31,8 @@ def hash_password(password: str, salt: Optional[str] = None, iterations: int = P
 def verify_password(password: str, hashed: str) -> bool:
     try:
         if hashed.startswith("pbkdf2_sha256$"):
-            _, iters, salt, expected = hashed.split("$")
-            iters = int(iters)
+            _, iters_str, salt, expected = hashed.split("$")
+            iters = int(iters_str)
         else:  # legacy "salt:hex" format (100k iterations)
             salt, expected = hashed.split(":")
             iters = 100_000

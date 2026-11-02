@@ -4,7 +4,7 @@ import base64
 import hashlib
 import tempfile
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -17,12 +17,8 @@ from crypto import (
     encrypt_field,
     decrypt_field,
     rotate_field,
-    derive_tenant_key,
-    get_multifernet,
-    get_tenant_multifernet,
 )
 from kms import (
-    KeyProvider,
     EnvKeyProvider,
     MockKeyProvider,
     AwsKmsKeyProvider,
@@ -32,28 +28,17 @@ from kms import (
 )
 from tsa import (
     TimestampAuthorityClient,
-    create_timestamp_token,
-    verify_timestamp_token,
 )
 from audit_anchoring import (
-    AuditAnchorStore,
     LocalDirectoryAnchorStore,
     publish_latest_checkpoint,
-    verify_external_anchors,
 )
 from database import (
-    Base,
     SessionLocal,
-    init_db,
-    engine,
     SnapshotModel,
-    QueryModel,
-    EntityModel,
-    SummaryModel,
     CaseModel,
     TenantModel,
     PersistentAuditLedger,
-    AuditCheckpointModel,
 )
 
 
@@ -70,7 +55,7 @@ def test_multifernet_encryption_and_rotation(monkeypatch):
 
     # Rotate: key2 becomes primary (first), key1 retained for backward decryption
     monkeypatch.setenv("ARGON_DATA_KEYS", f"{key2},{key1}")
-    
+
     # Old ciphertext1 can still be decrypted
     assert decrypt_field(ciphertext1) == original_text
 
@@ -283,7 +268,7 @@ def test_rotate_data_key_cli_batch(monkeypatch):
             db.add(CaseModel(id=case_id, tenant_id=tenant_id, title="Rot Case", owner_id="usr-test-01"))
             db.commit()
 
-        snap_id = f"snp-rot-01"
+        snap_id = "snp-rot-01"
         snap = db.query(SnapshotModel).filter_by(id=snap_id).first()
         if not snap:
             db.add(SnapshotModel(id=snap_id, case_id=case_id, sha256="a"*64, sanitised_text=old_cipher))
@@ -317,7 +302,6 @@ def test_rotate_data_key_cli_batch(monkeypatch):
 
 def test_rotate_field_raises_on_invalid_token_and_tracks_failures(monkeypatch):
     from manage import rotate_data_keys
-    from database import SYSTEM_TENANT_ID, CATALOG_CASE_ID
 
     key = Fernet.generate_key().decode()
     monkeypatch.setenv("ARGON_DATA_KEYS", key)
@@ -451,8 +435,7 @@ def test_snapshot_evidence_honest_timestamp_verification(client, analyst_headers
 
 
 def test_kms_key_caching_and_call_count():
-    from unittest.mock import MagicMock
-    from kms import MockKeyProvider, set_active_key_provider, get_key_provider
+    from kms import MockKeyProvider, set_active_key_provider
 
     raw_key = Fernet.generate_key().decode()
     mock_p = MockKeyProvider(data_keys=[raw_key], audit_key="x" * 32)
@@ -482,7 +465,7 @@ def test_kms_key_caching_and_call_count():
 
 def test_kms_cache_refresh_on_decryption_failure():
     import time
-    from kms import MockKeyProvider, set_active_key_provider, get_key_provider
+    from kms import MockKeyProvider, set_active_key_provider
     key_a = Fernet.generate_key().decode()
     key_b = Fernet.generate_key().decode()
 

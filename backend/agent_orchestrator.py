@@ -7,7 +7,6 @@ Reader  : turns SANITISED text into a cited summary. Has NO tools. Its output is
             summary if it contains tool-call-like JSON, URLs/hosts absent from the source text, no citation, or is oversized.
 Prompt injection is mitigated, not eliminated: a successful injection can at worst change summary text; it cannot call tools.
 """
-import json
 import os
 import re
 from typing import List, Tuple, Dict, Any, Optional

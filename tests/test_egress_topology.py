@@ -32,14 +32,17 @@ def test_tor_proxy_hardening_and_socks_policy():
 
 
 def test_docker_backend_command_is_locked_down(monkeypatch):
-    import asyncio, sandbox_backends as sb
+    import asyncio
+    import sandbox_backends as sb
     captured = {}
 
     class P:
         returncode = 0
-        async def communicate(self): return b'{"status":"SANITIZED_OK"}', b""
+        async def communicate(self):
+            return b'{"status":"SANITIZED_OK"}', b""
     async def fake_exec(*cmd, **kw):
-        captured["cmd"] = list(cmd); return P()
+        captured["cmd"] = list(cmd)
+        return P()
     monkeypatch.setattr(sb.shutil, "which", lambda _: "/usr/bin/docker")
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
     asyncio.run(sb.DockerBackend().execute("fixture://t", "tsk-x"))

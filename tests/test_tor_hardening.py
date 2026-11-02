@@ -1,7 +1,6 @@
 """Tor egress validation, circuit rotation, per-task isolation, remote DNS, and error taxonomy tests."""
 import asyncio
 import os
-import re
 import socket
 from pathlib import Path
 import pytest
@@ -10,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 import cdr_worker
 from sandbox_bridge import rotate_tor_circuits
-from url_guard import validate_target_url, UrlRejected
+from url_guard import validate_target_url
 from conftest import is_tor_online
 
 
@@ -128,7 +127,7 @@ def test_docker_live_tor_control_port_exchange():
     """Docker-gated integration test that connects to live Tor container and sends AUTHENTICATE + SIGNAL NEWNYM."""
     host = os.getenv("TOR_CONTROL_HOST", "127.0.0.1")
     port = int(os.getenv("TOR_CONTROL_PORT", "9051"))
-    
+
     # Probe whether Tor ControlPort is listening
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.settimeout(0.5)
@@ -185,8 +184,8 @@ def test_circuit_rotation_exchange(monkeypatch):
             ok, reason = await rotate_tor_circuits()
             assert ok is True
             assert reason == "NEWNYM_SENT"
-            assert any('AUTHENTICATE "goodpass"' in l for l in server_received)
-            assert any("SIGNAL NEWNYM" in l for l in server_received)
+            assert any('AUTHENTICATE "goodpass"' in msg for msg in server_received)
+            assert any("SIGNAL NEWNYM" in msg for msg in server_received)
 
             monkeypatch.setenv("TOR_CONTROL_PASSWORD", "badpass")
             ok_bad, reason_bad = await rotate_tor_circuits()

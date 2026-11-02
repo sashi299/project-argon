@@ -1,5 +1,3 @@
-import pytest
-from conftest import TEST_TOTP
 
 BASE = {"purpose": "Authorised triage for ticket #1029", "mode": "CURATED", "language": "EN"}
 
@@ -109,8 +107,8 @@ def test_evidence_timestamp_token_and_encryption_at_rest(client, analyst_headers
 
 
 def test_quarantine_on_known_bad_hash(client, analyst_headers, monkeypatch):
-    import hashlib, conftest
-    from sandbox_bridge import execute_cdr_worker
+    import hashlib
+    import conftest
     import cdr_worker
     raw = cdr_worker.fixture_page("quarantine_me")["html"].encode()
     conftest.HASHLIST.write_text(hashlib.sha256(raw).hexdigest() + "\n")
@@ -122,7 +120,7 @@ def test_quarantine_on_known_bad_hash(client, analyst_headers, monkeypatch):
 
 
 def test_burn_reports_truth_and_kills_running_sandbox(client, analyst_headers, monkeypatch):
-    import asyncio, main
+    import main
     killed = []
 
     async def fake_terminate(tid):

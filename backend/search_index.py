@@ -35,7 +35,7 @@ class SearchIndex:
     ) -> None:
         """Indexes a sanitized dark-web snapshot into the forensic search catalog."""
         ioc_values = [str(e.get("value", "")) for e in entities if isinstance(e, dict)]
-        first_lines = [l.strip("# *") for l in text.splitlines() if l.strip()]
+        first_lines = [line.strip("# *") for line in text.splitlines() if line.strip()]
         doc_title = title or (first_lines[0][:80] if first_lines else f"Dark Web Threat Snapshot [{snapshot_id}]")
         doc_snippet = snippet or (text.strip()[:200] + "..." if len(text) > 200 else text)
 
@@ -70,7 +70,7 @@ class SearchIndex:
             matching_ids = self._inverted_index.get(token, set())
             for doc_id in matching_ids:
                 doc_scores[doc_id] += 1
-                
+
             # Prefix/substring match for IOCs or partial queries
             if len(token) >= 4:
                 for idx_term, ids in self._inverted_index.items():

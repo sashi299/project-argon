@@ -2,7 +2,7 @@ import os
 import time
 import pytest
 import config
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 # Ensure backend path is importable
 import sys
@@ -221,7 +221,7 @@ def test_live_redis_container_integration(monkeypatch):
     from rate_limiting import RedisSlidingWindowLimiter
     limiter = RedisSlidingWindowLimiter(r, prefix="test:live:ip", max_requests=3, window_seconds=2)
     test_key = "127.0.0.99"
-    
+
     # Clean up test key
     r.delete(f"test:live:ip:{test_key}")
 

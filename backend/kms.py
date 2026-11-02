@@ -90,7 +90,7 @@ class AwsKmsKeyProvider(KeyProvider):
 
     def _check_client(self):
         try:
-            import boto3
+            import boto3  # noqa: F401
         except ImportError:
             raise KmsConfigurationError("boto3 package required for AwsKmsKeyProvider (pip install boto3)")
         if not (self.key_id and self.region):
@@ -136,7 +136,7 @@ class HashiCorpVaultKeyProvider(KeyProvider):
 
     def _check_client(self):
         try:
-            import hvac
+            import hvac  # noqa: F401
         except ImportError:
             raise KmsConfigurationError("hvac package required for HashiCorpVaultKeyProvider (pip install hvac)")
         if not (self.vault_addr and self.vault_token):

@@ -44,7 +44,8 @@ def test_underscores_in_iocs_survive_markdown():
 def test_image_reencode_strips_metadata_and_bombs_rejected():
     buf = io.BytesIO()
     img = Image.new("RGB", (64, 64), (255, 0, 0))
-    ex = img.getexif(); ex[0x010e] = "SECRET_LOCATION"
+    ex = img.getexif()
+    ex[0x010e] = "SECRET_LOCATION"
     img.save(buf, format="JPEG", exif=ex)
     res = MediaCDRProcessor.disarm_image(buf.getvalue(), output_format="WEBP")
     assert res["status"] == "DISARMED_OK" and b"SECRET_LOCATION" not in res["disarmed_bytes"]

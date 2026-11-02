@@ -27,7 +27,7 @@ DEFAULT_SEEDS = [
 
 
 def load_seed_sources() -> List[Dict[str, Any]]:
-    seeds = [s for s in DEFAULT_SEEDS if config.allow_fixtures() or not s["url"].startswith("fixture://")]
+    seeds = [s for s in DEFAULT_SEEDS if config.allow_fixtures() or not str(s["url"]).startswith("fixture://")]
     path = os.getenv("ARGON_SEED_SOURCES_FILE")
     if path and os.path.isfile(path):
         with open(path, "r", encoding="utf-8") as fh:
@@ -102,7 +102,7 @@ class DarkWebCrawlerService:
                         for ent in entities:
                             db.add(EntityModel(snapshot_id=snapshot_id, type=ent["type"], value_enc=encrypt_field(ent["value"], tenant_id=SYSTEM_TENANT_ID), confidence=ent["confidence"]))
 
-                        first_lines = [l.strip("# *") for l in md.splitlines() if l.strip()]
+                        first_lines = [line.strip("# *") for line in md.splitlines() if line.strip()]
                         title = (first_lines[0][:80] if first_lines else f"{seed['category']} - {target_url}")
                         get_search_index().index_snapshot(snapshot_id=snapshot_id, text=md, entities=entities, source_url=target_url,
                                                           category=seed["category"], title=title, reliability_score=seed.get("reliability", 0.5),

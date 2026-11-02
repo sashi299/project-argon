@@ -2,13 +2,14 @@ import threading
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DatabaseError
-from database import (init_db, SessionLocal, engine, PersistentAuditLedger, AuditLogModel, AuditCheckpointModel, CaseModel,
+from database import (init_db, SessionLocal, engine, PersistentAuditLedger, AuditLogModel, CaseModel,
                       SnapshotModel, EntityModel, make_timestamp_token, verify_timestamp_token, purge_expired_cases)
 from datetime import datetime, timezone, timedelta
 
 
 def test_chain_links_and_verifies():
-    init_db(); led = PersistentAuditLedger()
+    init_db()
+    led = PersistentAuditLedger()
     a, b = led.append("t", "u", "A", "o1"), led.append("t", "u", "B", "o2")
     assert b["hash_prev"] == a["hash_this"] and led.verify_integrity()[0] is True
 
@@ -17,14 +18,17 @@ def test_update_and_delete_blocked_by_triggers():
     PersistentAuditLedger().append("t", "u", "A", "o")
     with SessionLocal() as db:
         with pytest.raises(DatabaseError):
-            db.execute(text("UPDATE audit_logs SET actor='evil'")); db.commit()
+            db.execute(text("UPDATE audit_logs SET actor='evil'"))
+            db.commit()
     with SessionLocal() as db:
         with pytest.raises(DatabaseError):
-            db.execute(text("DELETE FROM audit_logs")); db.commit()
+            db.execute(text("DELETE FROM audit_logs"))
+            db.commit()
 
 
 def test_tamper_detected_even_if_attacker_drops_triggers():
-    led = PersistentAuditLedger(); led.append("t", "u", "TAMPER_TARGET", "o")
+    led = PersistentAuditLedger()
+    led.append("t", "u", "TAMPER_TARGET", "o")
     with engine.begin() as c:
         if engine.dialect.name == "sqlite":
             c.execute(text("DROP TRIGGER audit_logs_no_update"))
@@ -74,7 +78,10 @@ def test_concurrent_appends_do_not_fork_chain():
         except Exception as e:      # pragma: no cover
             errs.append(e)
     ts = [threading.Thread(target=worker, args=(n,)) for n in range(6)]
-    [t.start() for t in ts]; [t.join() for t in ts]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
     assert not errs and led.verify_integrity()[0] is True
     with SessionLocal() as db:
         prevs = [r.hash_prev for r in db.query(AuditLogModel).all()]
@@ -129,7 +136,8 @@ def test_postgres_multiprocessing_concurrency():
     from conftest import is_postgres
     if not is_postgres():
         pytest.skip("Test requires PostgreSQL backend (run with --postgres)")
-    import os, multiprocessing
+    import os
+    import multiprocessing
     db_url = os.environ.get("DATABASE_URL", "")
     queue = multiprocessing.Queue()
     num_processes = 8
@@ -165,7 +173,8 @@ def test_postgres_least_privilege_role_and_triggers():
     from conftest import is_postgres
     if not is_postgres():
         pytest.skip("Test requires PostgreSQL backend (run with --postgres)")
-    import os, re
+    import os
+    import re
     from sqlalchemy import create_engine
 
     # 1. Test append-only trigger directly with standard engine (owner/admin)

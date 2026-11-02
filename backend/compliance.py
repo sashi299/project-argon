@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 from typing import Dict, Any
 from sqlalchemy.orm import Session
 
-import config
 from crypto import encryption_enabled
 from kms import get_key_provider
 from tsa import get_tsa_client

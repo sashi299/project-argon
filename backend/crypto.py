@@ -7,7 +7,6 @@ Features:
   from master keys, guaranteeing cross-tenant cryptographic separation.
 - Key rotation: rotate_field() re-encrypts existing ciphertexts under the newest primary key.
 """
-import os
 import base64
 import logging
 from typing import Optional, List

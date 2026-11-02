@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import Optional, Literal
+from typing import Optional
 
 class LoginRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=128)
