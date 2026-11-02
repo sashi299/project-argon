@@ -15,7 +15,7 @@ Legend: **REAL** implemented and covered by tests | **LAB** works only in dev/te
 | Docker sandbox backend (read-only, caps dropped, internal-only network) | PARTIAL | code + static tests; **not exercised in CI here (no Docker available)** - run the integration test on a Docker host |
 | gVisor (runsc) sandbox backend | PARTIAL | `GVisorBackend` implemented with `--runtime=runsc`, fails closed with `GVISOR_UNAVAILABLE` if runsc is unregistered; tested with mocks; live runsc requires Linux host with Docker |
 | Production sandbox runner (unprivileged daemon) | NOT DONE | Architecture documented in docs/sandbox_runner.md; production refuses to start with SANDBOX_BACKEND=docker/gvisor without ARGON_SANDBOX_RUNNER_URL |
-| Tor egress via dedicated proxy container | PARTIAL | IsolateSOCKSAuth, remote DNS enforcement, ControlPort loopback lockdown, NEWNYM circuit rotation, error taxonomy, and test-onion profile implemented and covered by unit/mock tests; live Tor marked @pytest.mark.tor (requires running Tor daemon) |
+| Tor egress via dedicated proxy container | PARTIAL | IsolateSOCKSAuth, remote DNS enforcement, ControlPort isolated to internal argon-control-net (no host port publishing), NEWNYM circuit rotation, error taxonomy, and test-onion profile implemented and covered by unit/mock tests; live Tor marked @pytest.mark.tor (requires running Tor daemon) |
 | Local subprocess backend | LAB | **no isolation**; refused in production |
 | Firecracker micro-VM | NOT DONE | `docs/firecracker_design.md` written covering jailer, snapshot restore, vsock one-way result channel, and dm-verity rootfs; raises NotImplementedError on hosts without /dev/kvm; isolation level `MICROVM_NOT_IMPLEMENTED` |
 | fixture:// pages, simulated catalogue, lab direct fetch | LAB | labelled SIMULATED in API and UI; forbidden in production |
@@ -23,13 +23,13 @@ Legend: **REAL** implemented and covered by tests | **LAB** works only in dev/te
 | Optional local LLM reader (Ollama) | PARTIAL | validated and tested with stubbed LLM; no real-model evaluation yet |
 | Multilingual (EN/HI/TE) | PARTIAL | labels localised, excerpts **not translated** |
 | Audit ledger: hash chain, append-only triggers, unique prev-hash, signed checkpoints | PARTIAL | Hash chain, append-only triggers, and LocalDirectoryAnchorStore verified; live S3 Object Lock bucket with WORM immutability unexercised |
-| Field encryption at rest (Fernet) | PARTIAL | MultiFernet rotation (ARGON_DATA_KEYS), HKDF-SHA256 per-tenant key derivation, KMS abstraction, manage.py rotate-data-key; live AWS KMS and Vault unexercised |
-| Evidence timestamp | PARTIAL | RFC 3161 async client with message imprint validation and LOCAL_HMAC fallback; CMS signature and certificate chain verification against trusted TSA CA bundle unverified (reported as IMPRINT_ONLY_UNVERIFIED_SIGNATURE) |
+| Field encryption at rest (Fernet) | PARTIAL | MultiFernet rotation (ARGON_DATA_KEYS), HKDF-SHA256 per-tenant key derivation, KMS abstraction with in-memory TTL caching (ARGON_KMS_CACHE_TTL_SEC) and failure refresh, manage.py rotate-data-key; live AWS KMS and Vault unexercised |
+| Evidence timestamp | PARTIAL | RFC 3161 async client with message imprint validation and LOCAL_HMAC fallback; timestamp_valid is strictly boolean (False when CMS signature is unverified, True for LOCAL_HMAC); detailed status reported in timestamp_verification |
 | STIX 2.1 export | REAL | structurally valid; wallets/handles use a custom `x-argon-indicator` |
 | Session Burn | REAL | kills sandboxes; Tor NEWNYM only if control port configured, response reports the truth |
 | Retention purge | PARTIAL | admin-triggered, no scheduler |
 | Compliance report | REAL | derived from system state; legal status = PENDING_COUNSEL_REVIEW |
-| Rate limiting | PARTIAL | Redis sliding-window with atomic Lua scripts for global IP, login throttle, and user/tenant sandbox quotas; unverified on multi-node Redis clusters |
+| Rate limiting | PARTIAL | Pure-Lua atomic Redis sliding-window limiters (no mock branch fallbacks; verified with fakeredis); 503 fail-closed on Redis failure; unverified on multi-node Redis clusters |
 | Edge Reverse Proxy (TLS 1.3, HSTS, Caddy/Nginx, CSP) | PARTIAL | Caddy/Nginx configs, Next.js CSP nonce middleware, Playwright hydration verified; unverified on public IP with live CA certs |
 | Postgres | PARTIAL | Alembic migrations (initial + hardening), TIMESTAMPTZ, String bounds, least-privilege role argon_app, append-only triggers, and 8-worker MP concurrency tests implemented; requires running Postgres host/container for live execution |
 | Legal review, pen-test, SSO, billing | NOT DONE | roadmap |

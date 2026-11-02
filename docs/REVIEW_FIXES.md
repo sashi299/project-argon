@@ -84,6 +84,19 @@ Postgres driver fixed (`psycopg2`), stale handoff/plan docs replaced by `IMPLEME
 | 9 | Replaced vacuous tests | Replaced text-only torrc and DNS checks with behavioral tests intercepting socket lookups and testing socket protocol exchanges. | `test_remote_dns_enforcement_and_canary` in `tests/test_tor_hardening.py`. |
 | 10 | Documentation status downgrades & Known Issues | Downgraded Rate limiting, Edge proxy, Evidence timestamp, Field encryption, and Audit anchoring to `PARTIAL` with specific unverified criteria; added "Known Issues & Roadmap Gaps" section. | `docs/IMPLEMENTATION_STATUS.md`. |
 
+## Architectural Follow-Up Hardening (Items 1-8)
+| # | Finding / Area | Fix | Test |
+|---|---|---|---|
+| F1 | Sandbox runner production startup guard | In `docs/IMPLEMENTATION_STATUS.md` marked unprivileged sandbox runner `NOT DONE`; in `backend/config.py` raises `RuntimeError` at boot if `SANDBOX_BACKEND=docker/gvisor` in production without `ARGON_SANDBOX_RUNNER_URL`. | `test_production_refuses_docker_sandbox_without_runner_url` in `tests/test_production_edge.py`. |
+| F2 | Pure-Lua rate limiting & mock detection elimination | Removed all mock detection (`_should_use_lua`, `MagicMock` checks) from `backend/rate_limiting.py`; limiters evaluate Lua atomically; test suite converted to `fakeredis[lua]`. | `test_atomic_lua_sliding_window_and_sandbox_limiter` in `tests/test_production_edge.py`. |
+| F3 | Honest boolean timestamp verification | In `backend/tsa.py` and `main.py`, `timestamp_valid` is strictly boolean (`False` when CMS signature is unverified, `True` for LOCAL_HMAC); detailed status reported in `timestamp_verification` (`LOCAL_HMAC_VERIFIED`, `IMPRINT_ONLY_UNVERIFIED_SIGNATURE`, `INVALID`). | `test_rfc3161_tsa_client_and_fallback` and `test_snapshot_evidence_honest_timestamp_verification` in `tests/test_crypto_hardening.py`. |
+| F4 | In-memory KMS key caching with TTL | In `backend/kms.py` added `CachedKeyProvider` wrapping providers with configurable TTL (`ARGON_KMS_CACHE_TTL_SEC`, default 300s); added `refresh_key_cache()` failure refresh on decryption failure in `backend/crypto.py`. | `test_kms_key_caching_and_call_count` (asserts 1 KMS call across 100 field encryptions) and `test_kms_cache_refresh_on_decryption_failure` in `tests/test_crypto_hardening.py`. |
+| F5 | Safe decryption failure handling in API | Registered `@app.exception_handler(InvalidToken)` and added try/except in `get_snapshot_evidence` and `export_case_report`; logs `AUDIT_DECRYPTION_FAILURE` with request ID and returns HTTP 500 `{"error": "DECRYPTION_FAILED", "request_id": req_id}` with zero stack traces. | `test_decryption_failure_handling_and_audit_log` in `tests/test_api_and_isolation.py`. |
+| F6 | Tor ControlPort isolated network | Placed Tor ControlPort on dedicated internal network `argon-control-net` shared only by `tor-proxy` and `argon-api`; documented Docker internal network host publish limitations and operator `docker exec` / sidecar patterns. | `test_tor_control_net_production_topology` in `tests/test_production_edge.py`. |
+| F7 | Non-blocking `get_sandbox_backend()` on request path | Pre-probed Docker daemon and cached gVisor status at startup via `init_sandbox_backends()`; `get_sandbox_backend()` evaluates explicit env without probing and checks memory cache without running blocking `docker info`. | `test_get_sandbox_backend_never_invokes_blocking_subprocess_on_request` in `tests/test_sandbox_backends.py`. |
+| F8 | Verification, skipped test audit, and commit diffs | Full verification run on pytest; detailed audit of all 5 skipped tests and reasons; git commit diff stat report. | Pytest suite report & git log audit. |
+
+
 
 
 
