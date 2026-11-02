@@ -68,6 +68,12 @@ def validate_startup_config() -> None:
             raise RuntimeError("ARGON_LAB_SIMULATION=1 is not allowed when ARGON_ENV=production")
         if not os.getenv("REDIS_URL"):
             raise RuntimeError("REDIS_URL is required when ARGON_ENV=production (fail-closed rate limiting)")
+        sandbox_backend = os.getenv("SANDBOX_BACKEND", "").lower().strip()
+        if sandbox_backend in ("docker", "gvisor") and not os.getenv("ARGON_SANDBOX_RUNNER_URL"):
+            raise RuntimeError(
+                "SANDBOX_RUNNER_UNCONFIGURED: SANDBOX_BACKEND=docker/gvisor in production requires "
+                "an external sandbox runner endpoint (set ARGON_SANDBOX_RUNNER_URL); mounting docker.sock into argon-api is forbidden."
+            )
         cors_raw = os.getenv("ARGON_CORS_ORIGINS", "")
         if cors_raw:
             origins = [o.strip() for o in cors_raw.split(",") if o.strip()]

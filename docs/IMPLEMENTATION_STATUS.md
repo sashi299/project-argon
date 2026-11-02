@@ -14,6 +14,7 @@ Legend: **REAL** implemented and covered by tests | **LAB** works only in dev/te
 | Hash-match against known-bad list | PARTIAL | loader works; **list is operator-supplied, none bundled** (vetted-access dependency) |
 | Docker sandbox backend (read-only, caps dropped, internal-only network) | PARTIAL | code + static tests; **not exercised in CI here (no Docker available)** - run the integration test on a Docker host |
 | gVisor (runsc) sandbox backend | PARTIAL | `GVisorBackend` implemented with `--runtime=runsc`, fails closed with `GVISOR_UNAVAILABLE` if runsc is unregistered; tested with mocks; live runsc requires Linux host with Docker |
+| Production sandbox runner (unprivileged daemon) | NOT DONE | Architecture documented in docs/sandbox_runner.md; production refuses to start with SANDBOX_BACKEND=docker/gvisor without ARGON_SANDBOX_RUNNER_URL |
 | Tor egress via dedicated proxy container | PARTIAL | IsolateSOCKSAuth, remote DNS enforcement, ControlPort loopback lockdown, NEWNYM circuit rotation, error taxonomy, and test-onion profile implemented and covered by unit/mock tests; live Tor marked @pytest.mark.tor (requires running Tor daemon) |
 | Local subprocess backend | LAB | **no isolation**; refused in production |
 | Firecracker micro-VM | NOT DONE | `docs/firecracker_design.md` written covering jailer, snapshot restore, vsock one-way result channel, and dm-verity rootfs; raises NotImplementedError on hosts without /dev/kvm; isolation level `MICROVM_NOT_IMPLEMENTED` |

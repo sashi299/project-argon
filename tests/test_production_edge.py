@@ -66,6 +66,34 @@ def test_redis_required_in_production_config(monkeypatch):
         config.validate_startup_config()
 
 
+def test_production_refuses_docker_sandbox_without_runner_url(monkeypatch):
+    monkeypatch.setattr(config, "IS_DEV", False)
+    monkeypatch.setenv("ARGON_JWT_SECRET", "A" * 48)
+    monkeypatch.setenv("ARGON_AUDIT_KEY", "B" * 48)
+    monkeypatch.setenv("ARGON_DATA_KEY", "k" * 32)
+    monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
+    monkeypatch.setenv("ARGON_CORS_ORIGINS", "https://app.argon.internal")
+    monkeypatch.delenv("ARGON_SEED_DEMO", raising=False)
+    monkeypatch.delenv("ARGON_ALLOW_FIXTURES", raising=False)
+    monkeypatch.delenv("ARGON_LAB_SIMULATION", raising=False)
+
+    # 1. SANDBOX_BACKEND=docker without runner URL must fail closed
+    monkeypatch.setenv("SANDBOX_BACKEND", "docker")
+    monkeypatch.delenv("ARGON_SANDBOX_RUNNER_URL", raising=False)
+    with pytest.raises(RuntimeError, match="SANDBOX_RUNNER_UNCONFIGURED"):
+        config.validate_startup_config()
+
+    # 2. SANDBOX_BACKEND=gvisor without runner URL must fail closed
+    monkeypatch.setenv("SANDBOX_BACKEND", "gvisor")
+    with pytest.raises(RuntimeError, match="SANDBOX_RUNNER_UNCONFIGURED"):
+        config.validate_startup_config()
+
+    # 3. With ARGON_SANDBOX_RUNNER_URL set, validation passes
+    monkeypatch.setenv("ARGON_SANDBOX_RUNNER_URL", "https://runner.argon.internal:8443")
+    config.validate_startup_config()
+
+
+
 def test_redis_sliding_window_limiter():
     from rate_limiting import RedisSlidingWindowLimiter
 
