@@ -211,3 +211,31 @@ def test_worker_rejects_without_tor_and_without_lab_flag(monkeypatch):
 def test_worker_revalidates_targets_itself():
     import cdr_worker
     assert asyncio.run(cdr_worker.run_sandbox_task("http://169.254.169.254/", "t"))["status"] == "REJECTED_TARGET"
+
+
+def test_unknown_sandbox_backend_raises(monkeypatch):
+    monkeypatch.setenv("SANDBOX_BACKEND", "nonexistent_backend_xyz")
+    with pytest.raises(ValueError, match="UNKNOWN_SANDBOX_BACKEND"):
+        get_sandbox_backend()
+
+
+def test_production_local_sandbox_strictly_requires_flag_one(monkeypatch):
+    monkeypatch.setattr(config, "IS_DEV", False)
+    monkeypatch.setenv("SANDBOX_BACKEND", "local")
+
+    # Flag is "true" or "0" or "yes" -> must refuse
+    for invalid_val in ("0", "true", "yes", "True", "enabled"):
+        monkeypatch.setenv("ARGON_ALLOW_LOCAL_SANDBOX", invalid_val)
+        with pytest.raises(ValueError, match="LOCAL_SANDBOX_DISABLED"):
+            get_sandbox_backend()
+
+    # Strictly "1" allows
+    monkeypatch.setenv("ARGON_ALLOW_LOCAL_SANDBOX", "1")
+    assert isinstance(get_sandbox_backend(), LocalPlaywrightBackend)
+
+
+def test_is_gvisor_runtime_registered_async_non_blocking():
+    from sandbox_backends import is_gvisor_runtime_registered_async
+    res = asyncio.run(is_gvisor_runtime_registered_async(docker_bin=None, force_refresh=True))
+    assert res is False
+

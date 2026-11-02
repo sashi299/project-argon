@@ -35,6 +35,25 @@ _SAFE_ENV_KEYS = ("PATH", "SYSTEMROOT", "HOME", "TMP", "TEMP", "TOR_SOCKS_PROXY"
                   "ARGON_LAB_SIMULATION", "ARGON_HASHLIST_PATH", "PLAYWRIGHT_BROWSERS_PATH", "LANG")
 
 
+def _check_docker_info(docker_bin: str) -> bool:
+    try:
+        proc = subprocess.run(
+            [docker_bin, "info", "--format", "{{json .Runtimes}}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5.0,
+        )
+        return proc.returncode == 0 and "runsc" in (proc.stdout or "").lower()
+    except Exception:
+        return False
+
+
+async def is_gvisor_runtime_registered_async(docker_bin: Optional[str] = None, force_refresh: bool = False) -> bool:
+    """Detect gVisor asynchronously without blocking the asyncio event loop."""
+    return await asyncio.to_thread(is_gvisor_runtime_registered, docker_bin, force_refresh)
+
+
 def is_gvisor_runtime_registered(docker_bin: Optional[str] = None, force_refresh: bool = False) -> bool:
     """Detect gVisor via the Docker daemon (`docker info --format '{{json .Runtimes}}'` contains runsc).
     Caches the result briefly (30s TTL). Fails closed if Docker is unavailable or runsc is not registered.
@@ -48,18 +67,7 @@ def is_gvisor_runtime_registered(docker_bin: Optional[str] = None, force_refresh
         _GVISOR_CACHE.update({"checked_at": now, "available": False})
         return False
 
-    try:
-        proc = subprocess.run(
-            [docker_bin, "info", "--format", "{{json .Runtimes}}"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=5.0,
-        )
-        is_registered = proc.returncode == 0 and "runsc" in (proc.stdout or "").lower()
-    except Exception:
-        is_registered = False
-
+    is_registered = _check_docker_info(docker_bin)
     _GVISOR_CACHE.update({"checked_at": now, "available": is_registered})
     return is_registered
 
@@ -199,7 +207,7 @@ class GVisorBackend(DockerBackend):
         docker_bin = shutil.which("docker")
         if not docker_bin:
             return {"task_id": task_id, "status": "FAILED", "error": "DOCKER_UNAVAILABLE: docker binary not found (no fallback by design)"}
-        if not is_gvisor_runtime_registered(docker_bin):
+        if not await is_gvisor_runtime_registered_async(docker_bin):
             return {"task_id": task_id, "status": "FAILED", "error": "GVISOR_UNAVAILABLE: runsc runtime not registered in Docker daemon (no fallback by design)"}
         name = _safe_name(task_id)
         network = os.getenv("ARGON_SANDBOX_NETWORK", "argon-internal")
@@ -243,7 +251,7 @@ def get_sandbox_backend() -> SandboxBackend:
     if backend_type == "firecracker":
         return FirecrackerBackend()
     if backend_type == "local":
-        if not config.IS_DEV and not os.getenv("ARGON_ALLOW_LOCAL_SANDBOX"):
-            raise ValueError("LOCAL_SANDBOX_DISABLED: SANDBOX_BACKEND=local is prohibited in production")
+        if not config.IS_DEV and os.getenv("ARGON_ALLOW_LOCAL_SANDBOX") != "1":
+            raise ValueError("LOCAL_SANDBOX_DISABLED: SANDBOX_BACKEND=local is prohibited in production without ARGON_ALLOW_LOCAL_SANDBOX=1")
         return LocalPlaywrightBackend()
-    return LocalPlaywrightBackend()
+    raise ValueError(f"UNKNOWN_SANDBOX_BACKEND: '{backend_type}' is not recognized")
