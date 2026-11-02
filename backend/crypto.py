@@ -115,17 +115,19 @@ def decrypt_field(value: Optional[str], tenant_id: Optional[str] = None) -> Opti
 
 
 def rotate_field(value: Optional[str], tenant_id: Optional[str] = None) -> Optional[str]:
-    """Re-encrypt ciphertext under the primary (first) key in MultiFernet without exposing plaintext."""
+    """Re-encrypt ciphertext under the primary (first) key in MultiFernet without exposing plaintext.
+    Fails loudly: raises RuntimeError if key is unconfigured, or InvalidToken on rotation failure.
+    """
     if value is None or not value.startswith(PREFIX):
         return value
 
     f = get_tenant_multifernet(tenant_id) if tenant_id else get_multifernet()
     if f is None:
-        return value
+        raise RuntimeError("ARGON_DATA_KEY NOT CONFIGURED: cannot rotate encrypted field")
 
     raw_token = value[len(PREFIX):].encode("ascii")
     try:
         rotated_token = f.rotate(raw_token).decode("ascii")
         return PREFIX + rotated_token
     except InvalidToken:
-        return value
+        raise InvalidToken("ROTATION FAILED: token cannot be decrypted by any configured key")

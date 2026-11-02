@@ -261,6 +261,36 @@ def test_rotate_data_key_cli_batch(monkeypatch):
     assert decrypt_field(new_cipher, tenant_id=tenant_id) == old_text
 
 
+def test_rotate_field_raises_on_invalid_token_and_tracks_failures(monkeypatch):
+    from manage import rotate_data_keys
+    from database import SYSTEM_TENANT_ID, CATALOG_CASE_ID
+
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("ARGON_DATA_KEYS", key)
+
+    # Corrupt token must raise InvalidToken in rotate_field
+    corrupt = "enc:v1:gAAAAABinvalidtokenpayload1234567890"
+    with pytest.raises(InvalidToken):
+        rotate_field(corrupt, tenant_id="ten-test")
+
+    # Add a corrupt row to database and assert rotate_data_keys reports it in 'failed'
+    with SessionLocal() as db:
+        case = db.query(CaseModel).filter_by(id="CASE-FAIL-TEST").first()
+        if not case:
+            db.add(CaseModel(id="CASE-FAIL-TEST", tenant_id="ten-fail", title="Fail Case", owner_id="usr-test"))
+            db.commit()
+        snap = db.query(SnapshotModel).filter_by(id="snp-corrupt-01").first()
+        if not snap:
+            db.add(SnapshotModel(id="snp-corrupt-01", case_id="CASE-FAIL-TEST", sha256="b"*64, sanitised_text=corrupt))
+            db.commit()
+        else:
+            snap.sanitised_text = corrupt
+            db.commit()
+
+    res = rotate_data_keys(batch_size=10, dry_run=True)
+    assert res["failed"] >= 1
+
+
 def test_compliance_report_reflects_active_crypto_providers(client, admin_headers, monkeypatch):
     import tsa
     monkeypatch.delenv("ARGON_TSA_URL", raising=False)

@@ -97,10 +97,10 @@ class DarkWebCrawlerService:
                             source.last_seen = datetime.now(timezone.utc)
                         captured = datetime.now(timezone.utc)
                         db.add(SnapshotModel(id=snapshot_id, source_id=source.id, case_id=CATALOG_CASE_ID, sha256=sha, captured_at=captured,
-                                             timestamp_token=make_timestamp_token(sha, captured.isoformat()), sanitised_text=encrypt_field(md)))
+                                             timestamp_token=make_timestamp_token(sha, captured.isoformat()), sanitised_text=encrypt_field(md, tenant_id=SYSTEM_TENANT_ID)))
                         entities = out.get("entities", [])
                         for ent in entities:
-                            db.add(EntityModel(snapshot_id=snapshot_id, type=ent["type"], value_enc=encrypt_field(ent["value"]), confidence=ent["confidence"]))
+                            db.add(EntityModel(snapshot_id=snapshot_id, type=ent["type"], value_enc=encrypt_field(ent["value"], tenant_id=SYSTEM_TENANT_ID), confidence=ent["confidence"]))
 
                         first_lines = [l.strip("# *") for l in md.splitlines() if l.strip()]
                         title = (first_lines[0][:80] if first_lines else f"{seed['category']} - {target_url}")
