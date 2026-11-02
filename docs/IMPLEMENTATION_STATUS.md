@@ -35,7 +35,13 @@ Legend: **REAL** implemented and covered by tests | **LAB** works only in dev/te
 | Legal review, pen-test, SSO, billing | NOT DONE | roadmap |
 
 ## Verification Status and Limitations
-- **Test Suite**: 126 passed, 5 skipped (Docker integration test, PostgreSQL-specific tests, live Tor test, and live Redis container test skipped cleanly when external runtime services are offline).
+- **Test Suite**: 141 passed, 6 skipped across 147 collected tests in 28.51s.
+  - `tests/test_audit_and_database.py:131` (`test_postgres_multiprocessing_concurrency`): requires running PostgreSQL instance (`--postgres`).
+  - `tests/test_audit_and_database.py:167` (`test_postgres_least_privilege_role_and_triggers`): requires running PostgreSQL instance (`--postgres`).
+  - `tests/test_egress_topology.py:52` (`test_dynamic_sandbox_cannot_reach_internet`): requires Docker daemon for live container sandbox execution.
+  - `tests/test_production_edge.py:219` (`test_live_redis_container_integration`): requires live Redis container listening at 127.0.0.1:6379.
+  - `tests/test_tor_hardening.py:138` (`test_docker_live_tor_control_port_exchange`): requires Docker Tor container with ControlPort listening at 127.0.0.1:9051.
+  - `tests/test_tor_hardening.py:206` (`test_live_tor_fetch_and_sanitization`): requires live Tor SOCKS proxy reaching `.onion` hidden services.
 - **Cryptographic Hardening & Key Rotation**: MultiFernet key rotation (`ARGON_DATA_KEYS`), per-tenant HKDF-SHA256 key isolation, KMS abstraction (`KeyProvider`, `EnvKeyProvider`, `AwsKmsKeyProvider`, `HashiCorpVaultKeyProvider`), and batch re-encryption CLI (`manage.py rotate-data-key`) tested and verified.
 - **RFC 3161 Timestamping**: Implemented ASN.1 `TimeStampReq`/`TimeStampResp` via `asn1crypto.tsp` with fallback to `LOCAL_HMAC`, verified against recorded TSA DER fixture.
 - **Audit External Anchoring**: Implemented `AuditAnchorStore` (`LocalDirectoryAnchorStore`, `S3ObjectLockAnchorStore`), checkpoint publisher, and tampering detection in `PersistentAuditLedger.verify_integrity(external=True)`.

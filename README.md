@@ -13,8 +13,8 @@ backend/   FastAPI API, policy engine, auth/RBAC, audit ledger, crawler, orchest
 sandbox/   CDR worker + media CDR + url_guard (runs inside the isolated container)
 tor-proxy/ Tor daemon container (the ONLY component with a route out)
 frontend/  Next.js analyst workstation
-tests/     96 pytest tests (security regressions included)
-docs/      status, review-fix log, Postgres hardening SQL, PRD/TRD PDF
+tests/     147 pytest tests (141 passed, 6 skipped when external services offline)
+docs/      status, PRD/TRD v4, threat model, review-fix log, Postgres hardening SQL
 ```
 
 ## Quick start (development, SQLite, synthetic fixtures only)
