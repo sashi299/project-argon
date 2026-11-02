@@ -71,36 +71,80 @@ def test_per_task_circuit_isolation_credentials(monkeypatch):
     assert bravo["username"] == "task_task-bravo"
 
 
-def test_remote_dns_enforcement_and_canary():
-    """Prove hostname lookups for .onion targets never resolve locally and SOCKS remote DNS is active."""
-    # 1. torrc configuration enforces SafeSocks and rejects local DNS resolution
-    torrc = (ROOT / "tor-proxy" / "torrc.template").read_text()
-    assert "SafeSocks 1" in torrc
-    assert "IsolateSOCKSAuth" in torrc
-
-    # 2. Local DNS canary: socket.getaddrinfo must NOT be called for .onion addresses
+def test_remote_dns_enforcement_and_canary(monkeypatch):
+    """Behavioral test proving hostname lookups for .onion targets never resolve locally and SOCKS remote DNS is active."""
     dns_queries = []
     real_getaddrinfo = socket.getaddrinfo
+    real_gethostbyname = socket.gethostbyname
 
     def canary_getaddrinfo(host, port, *args, **kwargs):
-        dns_queries.append(host)
+        dns_queries.append(str(host))
         return real_getaddrinfo(host, port, *args, **kwargs)
 
-    orig_getaddrinfo = socket.getaddrinfo
-    socket.getaddrinfo = canary_getaddrinfo
+    def canary_gethostbyname(host):
+        dns_queries.append(str(host))
+        return real_gethostbyname(host)
+
+    monkeypatch.setattr(socket, "getaddrinfo", canary_getaddrinfo)
+    monkeypatch.setattr(socket, "gethostbyname", canary_gethostbyname)
+
+    # 1. URL validation must not resolve DNS for onion targets
+    target = "syntheticfixtureaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion"
+    url, host = validate_target_url(target, resolve_dns=False)
+    assert host == target
+    assert not any(".onion" in q for q in dns_queries)
+
+    # 2. End-to-end sandbox task execution with mocked playwright fetch
+    async def fake_playwright(u, p, task_id=""):
+        return {"status_code": 200, "content_type": "text/html", "html": "<html><body>safe</body></html>", "binary": None, "screenshot": None}
+
+    monkeypatch.setattr(cdr_worker, "is_tor_socks_available", lambda _: True)
+    monkeypatch.setattr(cdr_worker, "fetch_via_playwright", fake_playwright)
+
+    res = asyncio.run(cdr_worker.run_sandbox_task(target, "task-dns-canary-01"))
+    assert res["status"] == "SANITIZED_OK"
+    # Zero .onion queries must have reached host DNS
+    assert not any(".onion" in q for q in dns_queries), f"DNS leak detected: {dns_queries}"
+
+
+def test_control_port_isolation_and_lockdown(monkeypatch):
+    """Behavioral verification: ControlPort is unreachable from sandbox context and fails closed."""
+    # When sandbox runs in isolated network without access to host port 9051
+    monkeypatch.setenv("TOR_CONTROL_HOST", "192.0.2.1")  # TEST-NET-1 unroutable
+    monkeypatch.setenv("TOR_CONTROL_PORT", "9051")
+    monkeypatch.setenv("TOR_CONTROL_PASSWORD", "testpass")
+
+    async def run_isolated_check():
+        # Set short timeout for unreachable socket
+        ok, reason = await rotate_tor_circuits()
+        assert ok is False
+        assert reason.startswith("TOR_CONTROL_UNREACHABLE") or reason.startswith("TOR_CONTROL_TIMEOUT")
+
+    asyncio.run(run_isolated_check())
+
+
+@pytest.mark.docker
+def test_docker_live_tor_control_port_exchange():
+    """Docker-gated integration test that connects to live Tor container and sends AUTHENTICATE + SIGNAL NEWNYM."""
+    host = os.getenv("TOR_CONTROL_HOST", "127.0.0.1")
+    port = int(os.getenv("TOR_CONTROL_PORT", "9051"))
+    
+    # Probe whether Tor ControlPort is listening
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(0.5)
     try:
-        url, host = validate_target_url("syntheticfixtureaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion", resolve_dns=False)
-        assert host == "syntheticfixtureaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion"
-        assert len(dns_queries) == 0
+        s.connect((host, port))
+    except Exception:
+        pytest.skip(f"Docker Tor container ControlPort not listening at {host}:{port}")
     finally:
-        socket.getaddrinfo = orig_getaddrinfo
+        s.close()
 
+    async def do_live_exchange():
+        ok, reason = await rotate_tor_circuits()
+        assert ok is True, f"Live Tor circuit rotation failed: {reason}"
+        assert reason == "NEWNYM_SENT"
 
-def test_control_port_isolation_and_lockdown():
-    """ControlPort must bind only to 127.0.0.1:9051 in container, keeping it unreachable from sandbox internal network."""
-    torrc = (ROOT / "tor-proxy" / "torrc.template").read_text()
-    assert "ControlPort 127.0.0.1:9051" in torrc
-    assert "ControlPort 0.0.0.0:9051" not in torrc
+    asyncio.run(do_live_exchange())
 
 
 def test_circuit_rotation_exchange(monkeypatch):

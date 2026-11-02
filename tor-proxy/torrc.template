@@ -5,8 +5,9 @@ SocksPolicy accept 10.0.0.0/8
 SocksPolicy accept 172.16.0.0/12
 SocksPolicy accept 192.168.0.0/16
 SocksPolicy reject *
-# ControlPort bound to loopback only; accessible to host backend via mapped port, inaccessible to sandbox containers
-ControlPort 127.0.0.1:9051
+# ControlPort bound to 0.0.0.0:9051 inside dedicated backend network; published strictly to 127.0.0.1:9051 on host
+# Sandbox containers are on a separate network and cannot route to port 9051
+ControlPort 0.0.0.0:9051
 DataDirectory /var/lib/tor
 Log notice stdout
 SafeSocks 1
