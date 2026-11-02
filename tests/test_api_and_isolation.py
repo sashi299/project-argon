@@ -202,3 +202,42 @@ def test_health_and_compliance_isolation_level_reporting(client, admin_headers, 
         c = client.get("/v1/admin/compliance", headers=admin_headers).json()
         assert c["sandbox"]["isolation_level"] == expected_level
 
+
+def test_decryption_failure_handling_and_audit_log(client, analyst_headers):
+    from database import SessionLocal, CaseModel, SnapshotModel, AuditLogModel
+    import os
+
+    demo_tenant = os.getenv("ARGON_DEMO_TENANT", "ten-demo-01")
+    snap_id = "snp-corrupt-api-01"
+    case_id = "CASE-CORRUPT-API-01"
+
+    with SessionLocal() as db:
+        if not db.query(CaseModel).filter_by(id=case_id).first():
+            db.add(CaseModel(id=case_id, tenant_id=demo_tenant, title="Corrupt Case", owner_id="usr-analyst-01"))
+        db.merge(SnapshotModel(
+            id=snap_id,
+            source_id="src-corrupt",
+            case_id=case_id,
+            sha256="c" * 64,
+            sanitised_text="enc:v1:gAAAAABcorruptedciphertextthatcannothopefullydecrypt123456789==",
+        ))
+        db.commit()
+
+    # 1. Fetch snapshot with custom x-request-id
+    custom_req_id = "req-test-fail-999"
+    res = client.get(f"/v1/snapshots/{snap_id}", headers={**analyst_headers, "x-request-id": custom_req_id})
+    assert res.status_code == 500
+    body = res.json()
+    assert body["error"] == "DECRYPTION_FAILED"
+    assert body["request_id"] == custom_req_id
+    # Assert NO traceback or python internals in response
+    assert "Traceback" not in res.text
+    assert "InvalidToken" not in res.text
+
+    # 2. Verify audit ledger entry was written
+    with SessionLocal() as db:
+        audit_entry = db.query(AuditLogModel).filter_by(action="AUDIT_DECRYPTION_FAILURE").order_by(AuditLogModel.id.desc()).first()
+        assert audit_entry is not None
+        assert custom_req_id in audit_entry.object
+
+

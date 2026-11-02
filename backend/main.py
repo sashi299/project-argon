@@ -25,7 +25,7 @@ from search_index import get_search_index
 from security_middleware import apply_security_stack, ActionLimiter
 from rate_limiting import RedisConnectionError
 from compliance import generate_compliance_report
-from crypto import encrypt_field, decrypt_field
+from crypto import encrypt_field, decrypt_field, InvalidToken
 from url_guard import validate_target_url, UrlRejected
 from auth_models import LoginRequest, LoginResponse, UserProfileResponse
 from auth import (verify_password, create_access_token, verify_totp, get_current_user, require_role,
@@ -55,6 +55,30 @@ async def redis_connection_error_handler(request: Request, exc: RedisConnectionE
         status_code=503,
         content={"error": "SERVICE_UNAVAILABLE", "detail": "Rate limiting service unavailable (fail closed)"},
         headers={"Retry-After": "30"},
+    )
+
+
+@app.exception_handler(InvalidToken)
+async def decryption_failure_handler(request: Request, exc: InvalidToken):
+    req_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+    tenant_id = SYSTEM_TENANT_ID
+    actor = "anonymous"
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.startswith("Bearer "):
+        try:
+            from auth import verify_token
+            token = auth_header.split(" ", 1)[1].strip()
+            payload = verify_token(token)
+            tenant_id = payload.get("tenant_id") or SYSTEM_TENANT_ID
+            actor = payload.get("email") or payload.get("user_id") or "authenticated_user"
+        except Exception:
+            pass
+
+    audit_ledger.append(tenant_id, actor, "AUDIT_DECRYPTION_FAILURE", f"Decryption failed for {request.url.path} (request_id={req_id})")
+    log.error("Decryption failed on %s (req_id=%s, tenant=%s, actor=%s): %s", request.url.path, req_id, tenant_id, actor, exc)
+    return JSONResponse(
+        status_code=500,
+        content={"error": "DECRYPTION_FAILED", "request_id": req_id},
     )
 
 init_db()
@@ -333,7 +357,7 @@ async def get_task_status(task_id: str, user=Depends(analyst_user), db=Depends(g
 
 
 @app.get("/v1/snapshots/{snapshot_id}")
-async def get_snapshot_evidence(snapshot_id: str, user=Depends(analyst_user), db=Depends(get_db)):
+async def get_snapshot_evidence(snapshot_id: str, request: Request, user=Depends(analyst_user), db=Depends(get_db)):
     snap = (db.query(SnapshotModel).join(CaseModel, SnapshotModel.case_id == CaseModel.id)
             .filter(SnapshotModel.id == snapshot_id, CaseModel.tenant_id == user["tenant_id"]).first())
     if not snap:
@@ -341,14 +365,25 @@ async def get_snapshot_evidence(snapshot_id: str, user=Depends(analyst_user), db
     ents = db.query(EntityModel).filter_by(snapshot_id=snapshot_id).all()
     audit(user, "AUDIT_EVIDENCE_ACCESS", snapshot_id)
     is_valid, verification_status = verify_timestamp_token_detailed(snap.sha256, snap.timestamp_token, snap.timestamp_type)
+    try:
+        sanitized_md = decrypt_field(snap.sanitised_text, tenant_id=user["tenant_id"])
+        entities = [{"type": e.type, "value": decrypt_field(e.value_enc, tenant_id=user["tenant_id"]), "confidence": e.confidence} for e in ents]
+    except InvalidToken:
+        req_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+        audit(user, "AUDIT_DECRYPTION_FAILURE", f"Snapshot {snapshot_id} decryption failed (request_id={req_id})")
+        return JSONResponse(
+            status_code=500,
+            content={"error": "DECRYPTION_FAILED", "request_id": req_id},
+        )
+
     return {"snapshot_id": snap.id, "case_id": snap.case_id, "sha256": snap.sha256,
             "captured_at": snap.captured_at.isoformat() if snap.captured_at else None,
             "timestamp_token": snap.timestamp_token,
             "timestamp_valid": is_valid,
             "timestamp_verification": verification_status,
             "timestamp_type": snap.timestamp_type or "LOCAL_HMAC",
-            "sanitized_markdown": decrypt_field(snap.sanitised_text, tenant_id=user["tenant_id"]),
-            "entities": [{"type": e.type, "value": decrypt_field(e.value_enc, tenant_id=user["tenant_id"]), "confidence": e.confidence} for e in ents]}
+            "sanitized_markdown": sanitized_md,
+            "entities": entities}
 
 
 # =============================================================================================== cases / export
@@ -392,7 +427,7 @@ def _stix_pattern(ioc_type: str, value: str) -> str:
 
 
 @app.post("/v1/cases/{case_id}/export")
-async def export_case_report(case_id: str, format: Literal["stix"] = "stix", user=Depends(analyst_user), db=Depends(get_db)):
+async def export_case_report(case_id: str, request: Request, format: Literal["stix"] = "stix", user=Depends(analyst_user), db=Depends(get_db)):
     case = get_case_for(db, user, case_id)
     rec = audit(user, f"CASE_EXPORT_{format.upper()}", case_id)
     now = _stix_ts(None)
@@ -400,20 +435,28 @@ async def export_case_report(case_id: str, format: Literal["stix"] = "stix", use
     objects: list[dict] = [{"type": "identity", "spec_version": "2.1", "id": identity_id, "created": now, "modified": now,
                             "name": "ARGON OSINT Research System", "identity_class": "system"}]
     refs: list[str] = []
-    for snap in case.snapshots:
-        for ent in snap.entities:
-            value = decrypt_field(ent.value_enc, tenant_id=case.tenant_id) or ""
-            if ent.type == "cve":
-                obj = {"type": "vulnerability", "spec_version": "2.1", "id": f"vulnerability--{uuid.uuid4()}", "created": now, "modified": now,
-                       "created_by_ref": identity_id, "name": value, "external_references": [{"source_name": "cve", "external_id": value}]}
-            else:
-                obj = {"type": "indicator", "spec_version": "2.1", "id": f"indicator--{uuid.uuid4()}", "created": now, "modified": now,
-                       "created_by_ref": identity_id, "name": f"{ent.type}: {value}"[:200], "indicator_types": ["unknown"],
-                       "pattern": _stix_pattern(ent.type, value), "pattern_type": "stix", "valid_from": _stix_ts(snap.captured_at),
-                       "confidence": int(round((ent.confidence or 0) * 100)),
-                       "x_argon_snapshot_sha256": snap.sha256, "x_argon_snapshot_id": snap.id}
-            objects.append(obj)
-            refs.append(obj["id"])
+    try:
+        for snap in case.snapshots:
+            for ent in snap.entities:
+                value = decrypt_field(ent.value_enc, tenant_id=case.tenant_id) or ""
+                if ent.type == "cve":
+                    obj = {"type": "vulnerability", "spec_version": "2.1", "id": f"vulnerability--{uuid.uuid4()}", "created": now, "modified": now,
+                           "created_by_ref": identity_id, "name": value, "external_references": [{"source_name": "cve", "external_id": value}]}
+                else:
+                    obj = {"type": "indicator", "spec_version": "2.1", "id": f"indicator--{uuid.uuid4()}", "created": now, "modified": now,
+                           "created_by_ref": identity_id, "name": f"{ent.type}: {value}"[:200], "indicator_types": ["unknown"],
+                           "pattern": _stix_pattern(ent.type, value), "pattern_type": "stix", "valid_from": _stix_ts(snap.captured_at),
+                           "confidence": int(round((ent.confidence or 0) * 100)),
+                           "x_argon_snapshot_sha256": snap.sha256, "x_argon_snapshot_id": snap.id}
+                objects.append(obj)
+                refs.append(obj["id"])
+    except InvalidToken:
+        req_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+        audit(user, "AUDIT_DECRYPTION_FAILURE", f"Case {case_id} export decryption failed (request_id={req_id})")
+        return JSONResponse(
+            status_code=500,
+            content={"error": "DECRYPTION_FAILED", "request_id": req_id},
+        )
     objects.append({"type": "report", "spec_version": "2.1", "id": f"report--{uuid.uuid4()}", "created": now, "modified": now,
                     "created_by_ref": identity_id, "name": f"OSINT Investigation - {case.title}"[:200], "published": now,
                     "report_types": ["threat-report"], "description": f"ARGON case {case.id}. Simulated fixtures are marked in x_argon fields only if present.",
