@@ -186,7 +186,40 @@ class DockerBackend(SandboxBackend):
         cmd += [image, target_url, task_id]
         return cmd
 
+    async def _execute_via_runner(self, runner_url: str, target_url: str, task_id: str, runtime: str = "runc") -> Dict[str, Any]:
+        import httpx
+        secret = os.getenv("ARGON_RUNNER_SHARED_SECRET", "")
+        headers = {"Authorization": f"Bearer {secret}"} if secret else {}
+        payload = {
+            "task_id": task_id,
+            "target_url": target_url,
+            "runtime": runtime,
+            "timeout_sec": TIMEOUT_SEC,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT_SEC + 5.0) as client:
+                resp = await client.post(f"{runner_url.rstrip('/')}/v1/runner/launch", json=payload, headers=headers)
+                if resp.status_code != 200:
+                    return {"task_id": task_id, "status": "FAILED", "error": f"RUNNER_ERROR_{resp.status_code}: {resp.text[:200]}"}
+                return resp.json()
+        except Exception as exc:
+            return {"task_id": task_id, "status": "FAILED", "error": f"RUNNER_CONNECTION_ERROR: {type(exc).__name__}: {exc}"}
+
+    async def _terminate_via_runner(self, runner_url: str, task_id: str) -> bool:
+        import httpx
+        secret = os.getenv("ARGON_RUNNER_SHARED_SECRET", "")
+        headers = {"Authorization": f"Bearer {secret}"} if secret else {}
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(f"{runner_url.rstrip('/')}/v1/runner/burn/{task_id}", headers=headers)
+                return resp.status_code == 200
+        except Exception:
+            return False
+
     async def execute(self, target_url: str, task_id: str) -> Dict[str, Any]:
+        runner_url = os.getenv("ARGON_SANDBOX_RUNNER_URL")
+        if runner_url:
+            return await self._execute_via_runner(runner_url, target_url, task_id, runtime="runc")
         docker_bin = shutil.which("docker")
         if not docker_bin:
             return {"task_id": task_id, "status": "FAILED", "error": "DOCKER_UNAVAILABLE: docker binary not found (no fallback by design)"}
@@ -208,6 +241,9 @@ class DockerBackend(SandboxBackend):
             _DOCKER_CONTAINERS.pop(task_id, None)
 
     async def terminate(self, task_id: str) -> bool:
+        runner_url = os.getenv("ARGON_SANDBOX_RUNNER_URL")
+        if runner_url:
+            return await self._terminate_via_runner(runner_url, task_id)
         name = _DOCKER_CONTAINERS.get(task_id)
         docker_bin = shutil.which("docker")
         if not name or not docker_bin:
@@ -222,6 +258,9 @@ class GVisorBackend(DockerBackend):
     isolation_level = "CONTAINER_GVISOR"
 
     async def execute(self, target_url: str, task_id: str) -> Dict[str, Any]:
+        runner_url = os.getenv("ARGON_SANDBOX_RUNNER_URL")
+        if runner_url:
+            return await self._execute_via_runner(runner_url, target_url, task_id, runtime="runsc")
         docker_bin = shutil.which("docker")
         if not docker_bin:
             return {"task_id": task_id, "status": "FAILED", "error": "DOCKER_UNAVAILABLE: docker binary not found (no fallback by design)"}

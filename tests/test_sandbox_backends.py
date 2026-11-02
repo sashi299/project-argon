@@ -260,3 +260,75 @@ def test_get_sandbox_backend_never_invokes_blocking_subprocess_on_request(monkey
     assert isinstance(backend_default, sandbox_backends.DockerBackend)
 
 
+def test_docker_backend_routes_to_runner_when_configured(monkeypatch):
+    monkeypatch.setenv("ARGON_SANDBOX_RUNNER_URL", "http://127.0.0.1:8001")
+    monkeypatch.setenv("ARGON_RUNNER_SHARED_SECRET", "test-secret" * 4)
+
+    captured = {}
+
+    class DummyResponse:
+        status_code = 200
+
+        def json(self):
+            return {"task_id": "tsk-r1", "status": "SANITIZED_OK", "runner": True}
+
+    class DummyClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, url, json=None, headers=None):
+            captured["url"] = url
+            captured["json"] = json
+            captured["headers"] = headers
+            return DummyResponse()
+
+    import httpx
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: DummyClient())
+
+    r = run(DockerBackend().execute("https://check.torproject.org/", "tsk-r1"))
+    assert r["status"] == "SANITIZED_OK"
+    assert captured["url"] == "http://127.0.0.1:8001/v1/runner/launch"
+    assert captured["json"]["runtime"] == "runc"
+    assert captured["headers"]["Authorization"] == f"Bearer {'test-secret' * 4}"
+
+    burned = run(DockerBackend().terminate("tsk-r1"))
+    assert burned is True
+    assert captured["url"] == "http://127.0.0.1:8001/v1/runner/burn/tsk-r1"
+
+
+def test_gvisor_backend_routes_to_runner_with_runsc(monkeypatch):
+    monkeypatch.setenv("ARGON_SANDBOX_RUNNER_URL", "http://127.0.0.1:8001")
+    monkeypatch.setenv("ARGON_RUNNER_SHARED_SECRET", "test-secret" * 4)
+
+    captured = {}
+
+    class DummyResponse:
+        status_code = 200
+
+        def json(self):
+            return {"task_id": "tsk-g1", "status": "SANITIZED_OK", "runtime": "runsc"}
+
+    class DummyClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, url, json=None, headers=None):
+            captured["url"] = url
+            captured["json"] = json
+            return DummyResponse()
+
+    import httpx
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: DummyClient())
+
+    r = run(GVisorBackend().execute("https://check.torproject.org/", "tsk-g1"))
+    assert r["status"] == "SANITIZED_OK"
+    assert captured["json"]["runtime"] == "runsc"
+
+
+

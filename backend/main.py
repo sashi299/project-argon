@@ -40,11 +40,26 @@ from database import (
     SYSTEM_TENANT_ID, purge_expired_cases,
 )
 
+from contextlib import asynccontextmanager
+
 IS_DEV = config.IS_DEV
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if os.getenv("ARGON_RETENTION_SCHEDULER_ENABLED") == "1":
+        import asyncio
+        from retention_scheduler import retention_scheduler_loop
+        interval = int(os.getenv("ARGON_RETENTION_INTERVAL_SEC", "3600"))
+        asyncio.create_task(retention_scheduler_loop(interval_seconds=interval))
+    yield
+
+
 app = FastAPI(
     title="ARGON Isolated Threat-Intelligence Platform API", version="3.1.0",
     description="Isolated hidden-service OSINT research platform (see docs/IMPLEMENTATION_STATUS.md for what is real vs simulated)",
     docs_url="/docs" if IS_DEV else None, redoc_url=None, openapi_url="/openapi.json" if IS_DEV else None,
+    lifespan=lifespan,
 )
 _origins = [o.strip() for o in os.getenv("ARGON_CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip() and o.strip() != "*"]
 app.add_middleware(CORSMiddleware, allow_origins=_origins, allow_credentials=False,

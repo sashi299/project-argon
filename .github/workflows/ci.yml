@@ -20,6 +20,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements-dev.txt
           playwright install firefox
+      - name: Run Ruff Lint & Bug Check
+        run: ruff check backend tests
+      - name: Run Mypy Type Verification
+        run: mypy backend
+      - name: Run Bandit AST Security Scan
+        run: python -m bandit -r backend/ sandbox/ -ll
       - name: Run Pytest Suite
         env:
           PYTHONPATH: backend:sandbox
