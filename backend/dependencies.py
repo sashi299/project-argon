@@ -13,12 +13,12 @@ from crawler_service import DarkWebCrawlerService
 from crypto import encrypt_field
 from database import (
     SessionLocal, PersistentAuditLedger, CaseModel, SnapshotModel, EntityModel,
-    TaskModel, QueryModel, PolicyModel, SYSTEM_TENANT_ID,
+    TaskModel, QueryModel, PolicyModel,
 )
 from security_middleware import ActionLimiter
 from security_policy import policy_row_to_dict
 from tsa import create_timestamp_token
-from auth import require_role, get_current_user, login_throttle, client_ip
+from auth import require_role
 
 audit_ledger = PersistentAuditLedger()
 orchestrator = PlannerReaderOrchestrator()
