@@ -6,8 +6,31 @@ In production every secret MUST be supplied via environment; the process refuses
 import os
 import secrets
 import logging
+from pathlib import Path
 
 log = logging.getLogger("argon.config")
+
+
+def _load_dotenv() -> None:
+    search_dirs = [Path.cwd(), Path.cwd().parent, Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent]
+    for d in search_dirs:
+        env_file = d / ".env"
+        if env_file.is_file():
+            try:
+                with open(env_file, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if line and not line.startswith("#") and "=" in line:
+                            k, v = line.split("=", 1)
+                            k, v = k.strip(), v.strip()
+                            if k and k not in os.environ:
+                                os.environ[k] = v.strip("'\"")
+                break
+            except Exception:
+                pass
+
+
+_load_dotenv()
 
 ENV = os.getenv("ARGON_ENV", "production").strip().lower()
 IS_DEV = ENV in ("dev", "development", "test")
