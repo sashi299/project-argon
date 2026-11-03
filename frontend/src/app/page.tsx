@@ -121,6 +121,8 @@ export default function ArgonUnifiedWorkstation() {
 
   // Dark Browser State
   const [browserUrl, setBrowserUrl] = useState("https://check.torproject.org/");
+  const [browserMode, setBrowserMode] = useState<"INVESTIGATOR" | "CURATED">("INVESTIGATOR");
+  const [browserError, setBrowserError] = useState<string | null>(null);
   const [browserLoading, setBrowserLoading] = useState(false);
   const [browserData, setBrowserData] = useState<{
     url: string;
@@ -266,6 +268,7 @@ export default function ArgonUnifiedWorkstation() {
     setBrowserUrl(dest);
     setActiveTab("BROWSER");
     setBrowserLoading(true);
+    setBrowserError(null);
     setBurnNotice(null);
 
     try {
@@ -275,7 +278,7 @@ export default function ArgonUnifiedWorkstation() {
         body: JSON.stringify({
           url: dest,
           purpose: "OSINT Remote Browser Isolation inspection session",
-          mode: "CURATED"
+          mode: browserMode,
         }),
       });
 
@@ -283,21 +286,27 @@ export default function ArgonUnifiedWorkstation() {
         const err = await res.json();
         const errCode = err.detail?.error || (typeof err.detail === "string" ? err.detail : "FAILED");
         const errMsg = err.detail?.message || "";
-        let friendly = `Isolated Browser Error [${errCode}]: ${errMsg || err.detail || "Failed to render isolated target."}`;
-        if (errCode === "TOR_GATEWAY_OFFLINE") {
-          friendly = "Tor Gateway Offline: The Tor proxy container is not reachable. Ensure tor-proxy service is running.";
+        let friendly = `Isolated Browser Error [${errCode}]`;
+        if (errCode === "DENIED_OUTSIDE_CURATED_ALLOWLIST") {
+          friendly = "Policy Blocked: Domain is outside the Curated Allowlist. Switch mode to 'Investigator' or add this domain in Governance.";
+        } else if (errCode === "TOR_GATEWAY_OFFLINE") {
+          friendly = "Tor Gateway Offline: Target is a .onion hidden service, but Tor SOCKS proxy (127.0.0.1:9050) is not running on this machine.";
         } else if (errCode === "ONION_UNREACHABLE") {
           friendly = "Hidden Service Unreachable: The target .onion descriptor could not be resolved or the hidden service is down.";
         } else if (errCode === "TIMEOUT") {
           friendly = "Connection Timeout: Target hidden service did not respond within the sandbox timeout limit.";
+        } else if (errMsg || typeof err.detail === "string") {
+          friendly = `${friendly}: ${errMsg || err.detail}`;
         }
-        throw new Error(friendly);
+        setBrowserError(friendly);
+        return;
       }
 
       const data = await res.json();
       setBrowserData(data);
+      setBrowserError(null);
     } catch (err: any) {
-      alert(`Isolated Browser Error: ${err.message}`);
+      setBrowserError(`Isolated Browser Error: ${err.message}`);
     } finally {
       setBrowserLoading(false);
     }
@@ -811,9 +820,19 @@ export default function ArgonUnifiedWorkstation() {
                     onChange={(e) => setBrowserUrl(e.target.value)}
                     onKeyDown={(e) => e.key === "Enter" && navigateBrowser()}
                     className="bg-transparent text-xs text-slate-900 w-full outline-none font-mono"
-                    placeholder="Enter .onion or web address..."
+                    placeholder="Enter .onion or web address (e.g. duckduckgo.com or fixture://ransomware_leak_site)..."
                   />
                 </div>
+
+                <select
+                  value={browserMode}
+                  onChange={(e) => setBrowserMode(e.target.value as "INVESTIGATOR" | "CURATED")}
+                  className="bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-semibold text-slate-700 outline-none transition cursor-pointer"
+                  title="Policy Mode: Investigator allows any public web target; Curated enforces strict allowlist"
+                >
+                  <option value="INVESTIGATOR">Investigator (All Web)</option>
+                  <option value="CURATED">Curated (Allowlist)</option>
+                </select>
 
                 <button
                   onClick={() => navigateBrowser()}
@@ -823,6 +842,52 @@ export default function ArgonUnifiedWorkstation() {
                   {browserLoading ? "Isolating..." : "Inspect"}
                 </button>
               </div>
+
+              {/* Quick Targets Chips */}
+              <div className="flex items-center space-x-2 text-[11px] text-slate-500 px-1 overflow-x-auto">
+                <span className="font-semibold text-slate-400 uppercase text-[10px]">Quick Targets:</span>
+                <button
+                  onClick={() => { setBrowserUrl("https://check.torproject.org/"); navigateBrowser("https://check.torproject.org/"); }}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-mono transition"
+                >
+                  check.torproject.org
+                </button>
+                <button
+                  onClick={() => { setBrowserUrl("https://duckduckgo.com"); navigateBrowser("https://duckduckgo.com"); }}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-mono transition"
+                >
+                  duckduckgo.com
+                </button>
+                <button
+                  onClick={() => { setBrowserUrl("https://example.com"); navigateBrowser("https://example.com"); }}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-mono transition"
+                >
+                  example.com
+                </button>
+                <button
+                  onClick={() => { setBrowserUrl("fixture://ransomware_leak_site"); navigateBrowser("fixture://ransomware_leak_site"); }}
+                  className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 hover:bg-amber-100 text-amber-800 font-mono font-medium transition"
+                >
+                  fixture://ransomware_leak_site
+                </button>
+                <button
+                  onClick={() => { setBrowserUrl("fixture://darkweb_market"); navigateBrowser("fixture://darkweb_market"); }}
+                  className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 hover:bg-amber-100 text-amber-800 font-mono font-medium transition"
+                >
+                  fixture://darkweb_market
+                </button>
+              </div>
+
+              {/* Error Notice Banner */}
+              {browserError && (
+                <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 text-xs text-rose-800 space-y-1 shadow-sm">
+                  <div className="font-bold flex items-center space-x-2">
+                    <span>⚠️</span>
+                    <span>Isolated Navigation Blocked or Failed</span>
+                  </div>
+                  <div>{browserError}</div>
+                </div>
+              )}
 
               {/* Viewport Canvas Card */}
               <div className="bg-white border border-slate-200/80 rounded-3xl p-5 space-y-4 shadow-sm">
