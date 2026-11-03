@@ -108,58 +108,9 @@ from dependencies import (
     get_db, audit, tenant_policy, get_case_for, persist_snapshot, task_for_tenant,
 )
 
-
-# =============================================================================================== public
-@app.get("/")
-def read_root():
-    return {"platform": "PROJECT ARGON v3.1", "status": "OPERATIONAL", "time_utc": datetime.now(timezone.utc).isoformat()}
-
-
-@app.get("/v1/health")
-def get_system_health(db=Depends(get_db)):
-    """Cheap, unauthenticated liveness/readiness. The expensive audit-chain verification is in /v1/admin/health."""
-    from sqlalchemy import text
-    try:
-        db.execute(text("SELECT 1"))
-        db_ok = True
-    except Exception:
-        db_ok = False
-    backend = get_sandbox_backend()
-    return {"status": "HEALTHY" if db_ok else "DEGRADED", "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-            "checks": {"database": "CONNECTED" if db_ok else "DISCONNECTED", "sandbox_backend": backend.__class__.__name__,
-                       "isolation_level": backend.isolation_level}}
-
-
-@app.post("/v1/auth/login", response_model=LoginResponse)
-async def login_user(req: LoginRequest, request: Request, db=Depends(get_db)):
-    email = req.email.strip().lower()
-    key = f"{email}|{client_ip(request)}"
-    if login_throttle.is_locked(key):
-        audit_ledger.append(SYSTEM_TENANT_ID, email[:100], "AUTH_LOGIN_LOCKED", client_ip(request))
-        raise HTTPException(status_code=429, detail="Too many failed attempts; try again later")
-    user = db.query(UserModel).filter_by(email=email).first()
-    pw_ok = verify_password(req.password, user.password_hash if user and user.password_hash else _DUMMY_HASH)   # constant-ish time
-    if not (user and pw_ok and user.status == "ACTIVE"):
-        login_throttle.record_failure(key)
-        audit_ledger.append(user.tenant_id if user else SYSTEM_TENANT_ID, email[:100], "AUTH_LOGIN_FAILED", "BAD_CREDENTIALS")
-        raise HTTPException(status_code=401, detail="Invalid credentials")
-    if user.mfa_status:
-        if not req.totp_code:
-            raise HTTPException(status_code=401, detail="MFA_REQUIRED")
-        if not (user.totp_secret and verify_totp(user.totp_secret, req.totp_code)):
-            login_throttle.record_failure(key)
-            audit_ledger.append(user.tenant_id, email, "AUTH_MFA_FAILED", "BAD_TOTP")
-            raise HTTPException(status_code=401, detail="Invalid credentials")
-    login_throttle.reset(key)
-    token = create_access_token(user.id, user.role, user.tenant_id)
-    audit_ledger.append(user.tenant_id, email, "AUTH_LOGIN_SUCCESS", f"role={user.role}")
-    return LoginResponse(access_token=token, token_type="bearer", role=user.role, tenant_id=user.tenant_id, email=user.email, mfa_enforced=bool(user.mfa_status))  # nosec B106
-
-
-@app.get("/v1/auth/me", response_model=UserProfileResponse)
-async def get_my_profile(user=Depends(get_current_user), db=Depends(get_db)):
-    row = db.query(UserModel).filter_by(id=user["user_id"]).first()
-    return UserProfileResponse(id=row.id, email=row.email, role=row.role, tenant_id=row.tenant_id, mfa_status=bool(row.mfa_status), status=row.status)
+from routers import health, auth
+app.include_router(health.router)
+app.include_router(auth.router)
 
 
 # =============================================================================================== search / browse
