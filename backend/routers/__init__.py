@@ -1,4 +1,4 @@
 """backend/routers package."""
-from . import health, auth
+from . import health, auth, search
 
-__all__ = ["health", "auth"]
+__all__ = ["health", "auth", "search"]
