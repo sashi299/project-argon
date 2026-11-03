@@ -10,13 +10,15 @@ export function middleware(request: NextRequest) {
     ? `'self' 'nonce-${nonce}' 'strict-dynamic' 'unsafe-eval'`
     : `'self' 'nonce-${nonce}' 'strict-dynamic'`;
 
+  const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000 http://127.0.0.1:8000";
+
   const cspHeader = [
     "default-src 'self'",
     `script-src ${scriptDirectives}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
-    "connect-src 'self'",
+    `connect-src 'self' ${apiUrl} ws://localhost:3000 ws://127.0.0.1:3000`,
     "frame-ancestors 'none'",
     "object-src 'none'",
     "base-uri 'self'",

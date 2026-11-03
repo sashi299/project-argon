@@ -1,4 +1,6 @@
 /** @type {import('next').NextConfig} */
+const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000 http://127.0.0.1:8000";
+
 const securityHeaders = [
   {
     key: "Content-Security-Policy",
@@ -8,7 +10,7 @@ const securityHeaders = [
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob:",
       "font-src 'self' data:",
-      "connect-src 'self'",
+      `connect-src 'self' ${apiUrl} ws://localhost:3000 ws://127.0.0.1:3000`,
       "frame-ancestors 'none'",
       "object-src 'none'",
       "base-uri 'self'",
